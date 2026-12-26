@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # GEC-ODYSSEY (`v0.1.0-alpha`)
 
 An **independent student-created** browser-based 3D open-world campus exploration game inspired by **Government Engineering College Sheikhpura, Bihar, India**, built with React, TypeScript, Three.js, React Three Fiber, Rapier Physics, and Zustand.
@@ -50,3 +51,6 @@ npm run preview  # Preview production build locally
 - [docs/PERFORMANCE_REPORT.md](file:///d:/projects/gec-odyssey/docs/PERFORMANCE_REPORT.md)
 - [docs/REGRESSION_BACKLOG.md](file:///d:/projects/gec-odyssey/docs/REGRESSION_BACKLOG.md)
 - [public/assets/LICENSES.md](file:///d:/projects/gec-odyssey/public/assets/LICENSES.md)
+=======
+# gec-odyssey
+>>>>>>> 3f79458eb08c4970ed473bbd91df3f61b2c91b80
