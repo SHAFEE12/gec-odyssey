@@ -1,0 +1,447 @@
+import React, { useEffect, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { CapsuleCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
+import * as THREE from 'three';
+import { inputManager } from '../input/inputManager';
+import { audioManager } from '../audio/audioManager';
+import {
+  livePlayerTransform,
+  liveVehicleTransform,
+  SPAWN_POINT,
+  useGameStore,
+} from '../state/gameStore';
+import { resolveCampusZone } from '../world/campusLayout';
+import { useBadmintonStore } from '../sports/badmintonStore';
+import { useCharacterStore } from '../character/characterStore';
+import { ModelWithFallback } from '../assets/ModelWithFallback';
+import {
+  applyPoseToJoints,
+  CharacterJointRefs,
+  StylizedCharacterMesh,
+} from '../character/StylizedCharacterMesh';
+import {
+  computeCharacterPose,
+  createNeutralPose,
+  lerpCharacterPose,
+} from '../character/characterAnimator';
+import { CharacterAnimationState } from '../character/characterTypes';
+
+interface PlayerControllerProps {
+  targetPositionRef: React.MutableRefObject<THREE.Vector3>;
+  cameraYawRef: React.MutableRefObject<number>;
+  playerBodyRef: React.MutableRefObject<RapierRigidBody | null>;
+}
+
+const WALK_SPEED = 7.2;
+const SPRINT_SPEED = 12.6;
+const JUMP_VELOCITY = 9.2;
+
+export const PlayerController: React.FC<PlayerControllerProps> = ({
+  targetPositionRef,
+  cameraYawRef,
+  playerBodyRef,
+}) => {
+  const rigidBodyRef = useRef<RapierRigidBody>(null);
+  const meshGroupRef = useRef<THREE.Group>(null);
+  const bodyRigRef = useRef<THREE.Group>(null);
+  const leftLegRef = useRef<THREE.Group>(null);
+  const rightLegRef = useRef<THREE.Group>(null);
+  const leftKneeRef = useRef<THREE.Group>(null);
+  const rightKneeRef = useRef<THREE.Group>(null);
+  const leftArmRef = useRef<THREE.Group>(null);
+  const rightArmRef = useRef<THREE.Group>(null);
+
+  const appearance = useCharacterStore((s) => s.appearance);
+  const currentPose = useRef(createNeutralPose());
+  const targetPose = useRef(createNeutralPose());
+  const joints: CharacterJointRefs = {
+    bodyRig: bodyRigRef,
+    leftLeg: leftLegRef,
+    rightLeg: rightLegRef,
+    leftKnee: leftKneeRef,
+    rightKnee: rightKneeRef,
+    leftArm: leftArmRef,
+    rightArm: rightArmRef,
+  };
+
+  const { rapier, world } = useRapier();
+
+  const phase = useGameStore((s) => s.phase);
+  const isMapOpen = useGameStore((s) => s.isMapOpen);
+  const playerMode = useGameStore((s) => s.playerMode);
+  const pendingExitPos = useGameStore((s) => s.pendingExitPos);
+  const clearPendingExitPos = useGameStore((s) => s.clearPendingExitPos);
+  const sittingState = useGameStore((s) => s.sittingState);
+  const standUp = useGameStore((s) => s.standUp);
+  const respawnSignal = useGameStore((s) => s.respawnSignal);
+  const triggerRespawn = useGameStore((s) => s.triggerRespawn);
+  const updateTelemetry = useGameStore((s) => s.updateTelemetry);
+  const setStamina = useGameStore((s) => s.setStamina);
+
+  const wasSitting = useRef(false);
+  const lastReturnPos = useRef<[number, number, number] | null>(null);
+  const devRepositionRef = useRef<{ pos: [number, number, number] | null } | null>(null);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    import('../dev/devDebugStore').then(({ devPendingReposition }) => {
+      devRepositionRef.current = devPendingReposition;
+    });
+  }, []);
+
+  const characterYaw = useRef(0);
+  const coyoteTimer = useRef(0);
+  const jumpCooldown = useRef(0);
+  const walkCycle = useRef(0);
+  const prevCycleSin = useRef(0);
+  const wasGrounded = useRef(true);
+  const landingTimer = useRef(0);
+  const idleTime = useRef(0);
+  const staminaRef = useRef(100);
+  const lastReportedStamina = useRef(100);
+  const lastReportedPos = useRef({ x: SPAWN_POINT[0], y: SPAWN_POINT[1], z: SPAWN_POINT[2] });
+  const lastReportedZone = useRef('Main Entrance Gate');
+  const lastReportedSpeed = useRef(0);
+  const telemetryTimer = useRef(0);
+  const groundRayRef = useRef(new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }));
+
+  // Sync rigidBodyRef out for CameraController raycast exclusion
+  useEffect(() => {
+    playerBodyRef.current = rigidBodyRef.current;
+    return () => {
+      playerBodyRef.current = null;
+    };
+  }, [playerBodyRef]);
+
+  // Handle manual or out-of-bounds respawn
+  useEffect(() => {
+    if (!rigidBodyRef.current) return;
+    rigidBodyRef.current.setTranslation(
+      { x: SPAWN_POINT[0], y: SPAWN_POINT[1], z: SPAWN_POINT[2] },
+      true
+    );
+    rigidBodyRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    targetPositionRef.current.set(SPAWN_POINT[0], SPAWN_POINT[1], SPAWN_POINT[2]);
+    livePlayerTransform.x = SPAWN_POINT[0];
+    livePlayerTransform.y = SPAWN_POINT[1];
+    livePlayerTransform.z = SPAWN_POINT[2];
+    staminaRef.current = 100;
+    setStamina(100);
+  }, [respawnSignal, setStamina, targetPositionRef]);
+
+  // Handle sitting enter/exit transitions safely
+  useEffect(() => {
+    const rb = rigidBodyRef.current;
+    if (!rb) return;
+    if (sittingState && !wasSitting.current) {
+      wasSitting.current = true;
+      lastReturnPos.current = sittingState.returnPos;
+      rb.setTranslation(
+        { x: sittingState.seatPos[0], y: sittingState.seatPos[1], z: sittingState.seatPos[2] },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      characterYaw.current = sittingState.yaw;
+      staminaRef.current = 100;
+      setStamina(100);
+    } else if (!sittingState && wasSitting.current) {
+      wasSitting.current = false;
+      const ret = lastReturnPos.current;
+      if (ret) {
+        rb.setTranslation({ x: ret[0], y: Math.max(ret[1], 1.0), z: ret[2] }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      lastReturnPos.current = null;
+    }
+  }, [sittingState, setStamina]);
+
+  // Place player safely at validated dismount position after exiting vehicle
+  useEffect(() => {
+    if (!pendingExitPos || !rigidBodyRef.current) return;
+    rigidBodyRef.current.setTranslation(
+      { x: pendingExitPos[0], y: pendingExitPos[1], z: pendingExitPos[2] },
+      true
+    );
+    rigidBodyRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    livePlayerTransform.x = pendingExitPos[0];
+    livePlayerTransform.y = pendingExitPos[1];
+    livePlayerTransform.z = pendingExitPos[2];
+    targetPositionRef.current.set(pendingExitPos[0], pendingExitPos[1], pendingExitPos[2]);
+    clearPendingExitPos();
+  }, [pendingExitPos, clearPendingExitPos, targetPositionRef]);
+
+  useFrame((_, delta) => {
+    const rb = rigidBodyRef.current;
+    if (!rb || phase !== 'playing') return;
+
+    const dt = Math.min(delta, 0.05);
+
+    // DEV-ONLY safe debug repositioning (stripped in production builds)
+    if (import.meta.env.DEV && devRepositionRef.current?.pos) {
+      const target = devRepositionRef.current.pos;
+      devRepositionRef.current.pos = null;
+      rb.setTranslation({ x: target[0], y: target[1], z: target[2] }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      livePlayerTransform.x = target[0];
+      livePlayerTransform.y = target[1];
+      livePlayerTransform.z = target[2];
+      targetPositionRef.current.set(target[0], target[1], target[2]);
+      updateTelemetry({
+        position: [target[0], target[1], target[2]],
+        speed: 0,
+        zone: resolveCampusZone(target[0], target[2]),
+      });
+      return;
+    }
+
+    // While playing badminton, keep normal player physics & mesh hidden on court
+    const matchState = useBadmintonStore.getState().matchState;
+    if (matchState !== 'AVAILABLE' && matchState !== 'CANCELLED') {
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      if (meshGroupRef.current) meshGroupRef.current.visible = false;
+      return;
+    } else if (meshGroupRef.current && playerMode !== 'DRIVING' && !meshGroupRef.current.visible) {
+      meshGroupRef.current.visible = true;
+    }
+
+    // While driving, hide on-foot player physics & mirror vehicle position for minimap/zones
+    if (playerMode === 'DRIVING') {
+      rb.setTranslation(
+        { x: liveVehicleTransform.x, y: -30, z: liveVehicleTransform.z },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      livePlayerTransform.x = liveVehicleTransform.x;
+      livePlayerTransform.y = liveVehicleTransform.y;
+      livePlayerTransform.z = liveVehicleTransform.z;
+      livePlayerTransform.yaw = liveVehicleTransform.yaw;
+      targetPositionRef.current.set(
+        liveVehicleTransform.x,
+        liveVehicleTransform.y + 0.4,
+        liveVehicleTransform.z
+      );
+      telemetryTimer.current += dt;
+      if (telemetryTimer.current >= 0.2) {
+        telemetryTimer.current = 0;
+        updateTelemetry({
+          position: [liveVehicleTransform.x, liveVehicleTransform.y, liveVehicleTransform.z],
+          speed: Number(Math.abs(liveVehicleTransform.speedMs).toFixed(1)),
+          zone: resolveCampusZone(liveVehicleTransform.x, liveVehicleTransform.z),
+        });
+      }
+      return;
+    }
+
+    const pos = rb.translation();
+    const vel = rb.linvel();
+
+    targetPositionRef.current.set(pos.x, pos.y, pos.z);
+    livePlayerTransform.x = pos.x;
+    livePlayerTransform.y = pos.y;
+    livePlayerTransform.z = pos.z;
+    livePlayerTransform.yaw = characterYaw.current;
+
+    // Seated state: freeze physics & play seated pose; Space stands up
+    if (sittingState) {
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      const sitInput = isMapOpen ? { jump: false } : inputManager.consumeSnapshot();
+      if (sitInput.jump) {
+        standUp();
+        return;
+      }
+      computeCharacterPose('sit', idleTime.current, targetPose.current);
+      lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-14 * dt));
+      if (meshGroupRef.current) meshGroupRef.current.rotation.y = characterYaw.current;
+      applyPoseToJoints(joints, currentPose.current);
+      return;
+    }
+
+    if (pos.y < -15) {
+      triggerRespawn();
+      return;
+    }
+
+    // Grounded check via pre-allocated downward raycast
+    const ray = groundRayRef.current;
+    ray.origin.x = pos.x;
+    ray.origin.y = pos.y;
+    ray.origin.z = pos.z;
+    const hit = world.castRay(ray, 1.05, true, undefined, undefined, undefined, rb);
+    const isGrounded = hit !== null;
+
+    if (isGrounded && !wasGrounded.current && vel.y < -2.5) {
+      landingTimer.current = 0.18;
+      audioManager.playLand();
+    }
+    wasGrounded.current = isGrounded;
+
+    if (isGrounded) {
+      coyoteTimer.current = 0.12;
+    } else {
+      coyoteTimer.current = Math.max(0, coyoteTimer.current - dt);
+    }
+    jumpCooldown.current = Math.max(0, jumpCooldown.current - dt);
+    landingTimer.current = Math.max(0, landingTimer.current - dt);
+
+    const input = isMapOpen
+      ? {
+          forward: false,
+          backward: false,
+          left: false,
+          right: false,
+          jump: false,
+          sprint: false,
+        }
+      : inputManager.getKeys();
+
+    const moveZ = (input.backward ? 1 : 0) - (input.forward ? 1 : 0);
+    const moveX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+
+    const hasMove = moveX !== 0 || moveZ !== 0;
+    let isSprinting = false;
+
+    if (hasMove && input.sprint && staminaRef.current > 2) {
+      isSprinting = true;
+      staminaRef.current = Math.max(0, staminaRef.current - 26 * dt);
+    } else {
+      staminaRef.current = Math.min(100, staminaRef.current + 18 * dt);
+    }
+
+    const targetSpeed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
+    let desiredVx = 0;
+    let desiredVz = 0;
+
+    if (hasMove) {
+      const yaw = cameraYawRef.current;
+      const forwardX = -Math.sin(yaw);
+      const forwardZ = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      const dirX = rightX * moveX - forwardX * moveZ;
+      const dirZ = rightZ * moveX - forwardZ * moveZ;
+      const len = Math.hypot(dirX, dirZ) || 1;
+      const normX = dirX / len;
+      const normZ = dirZ / len;
+
+      desiredVx = normX * targetSpeed;
+      desiredVz = normZ * targetSpeed;
+
+      const targetCharYaw = Math.atan2(normX, normZ);
+      let angleDiff = targetCharYaw - characterYaw.current;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      characterYaw.current += angleDiff * Math.min(1, 14 * dt);
+    }
+
+    const accel = isGrounded ? 18 : 7;
+    const nextVx = THREE.MathUtils.lerp(vel.x, desiredVx, Math.min(1, accel * dt));
+    const nextVz = THREE.MathUtils.lerp(vel.z, desiredVz, Math.min(1, accel * dt));
+
+    let nextVy = vel.y;
+    if (input.jump && coyoteTimer.current > 0 && jumpCooldown.current <= 0) {
+      nextVy = JUMP_VELOCITY;
+      coyoteTimer.current = 0;
+      jumpCooldown.current = 0.25;
+      audioManager.playJump();
+    }
+
+    rb.setLinvel({ x: nextVx, y: nextVy, z: nextVz }, true);
+
+    // =====================================================
+    // Articulated Character Animation (Idle/Walk/Run/Sprint/Jump/Land)
+    // =====================================================
+    const horizSpeed = Math.hypot(nextVx, nextVz);
+    idleTime.current += dt;
+
+    if (meshGroupRef.current) {
+      meshGroupRef.current.rotation.y = characterYaw.current;
+    }
+
+    let animState: CharacterAnimationState = 'idle';
+    let cycleParam = idleTime.current;
+
+    if (!isGrounded) {
+      animState = 'jump';
+    } else if (landingTimer.current > 0 && horizSpeed < 1.2) {
+      animState = 'land';
+    } else if (horizSpeed > 0.6) {
+      const strideFreq = isSprinting ? 1.55 : 1.35;
+      walkCycle.current += dt * horizSpeed * strideFreq;
+      const cycleSin = Math.sin(walkCycle.current);
+      animState = isSprinting ? 'sprint' : horizSpeed > 8.5 ? 'run' : 'walk';
+      cycleParam = walkCycle.current;
+
+      if ((prevCycleSin.current <= 0 && cycleSin > 0) || (prevCycleSin.current >= 0 && cycleSin < 0)) {
+        audioManager.playFootstep(isSprinting);
+      }
+      prevCycleSin.current = cycleSin;
+    }
+
+    computeCharacterPose(animState, cycleParam, targetPose.current);
+    lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-16 * dt));
+    applyPoseToJoints(joints, currentPose.current);
+
+    // Throttled telemetry sync (5 Hz) — only push to Zustand when values actually change
+    // (Minimap runs at 30 Hz directly off livePlayerTransform with zero React re-renders)
+    telemetryTimer.current += dt;
+    if (telemetryTimer.current >= 0.2) {
+      telemetryTimer.current = 0;
+      const roundedStamina = Math.round(staminaRef.current);
+      if (roundedStamina !== lastReportedStamina.current) {
+        lastReportedStamina.current = roundedStamina;
+        setStamina(roundedStamina);
+      }
+
+      const roundedSpeed = Number(horizSpeed.toFixed(1));
+      const movedDist = Math.hypot(
+        pos.x - lastReportedPos.current.x,
+        pos.z - lastReportedPos.current.z
+      );
+      const interior = useGameStore.getState().currentInterior;
+      const zone = interior.buildingId
+        ? `${interior.roomName ?? interior.buildingName ?? 'Interior'} (${interior.floor === 1 ? '1F' : 'GF'})`
+        : resolveCampusZone(pos.x, pos.z);
+
+      if (
+        movedDist > 0.05 ||
+        roundedSpeed !== lastReportedSpeed.current ||
+        zone !== lastReportedZone.current
+      ) {
+        lastReportedPos.current.x = pos.x;
+        lastReportedPos.current.y = pos.y;
+        lastReportedPos.current.z = pos.z;
+        lastReportedSpeed.current = roundedSpeed;
+        lastReportedZone.current = zone;
+
+        updateTelemetry({
+          position: [pos.x, pos.y, pos.z],
+          speed: roundedSpeed,
+          isGrounded,
+          isSprinting,
+          zone,
+        });
+      }
+    }
+  });
+
+  return (
+    <RigidBody
+      ref={rigidBodyRef}
+      position={SPAWN_POINT}
+      colliders={false}
+      enabledRotations={[false, false, false]}
+      mass={1}
+      linearDamping={0.2}
+    >
+      <CapsuleCollider args={[0.48, 0.34]} />
+
+      <group ref={meshGroupRef} position={[0, -0.82, 0]} visible={playerMode !== 'DRIVING'}>
+        <ModelWithFallback
+          assetId="character.player.default"
+          fallback={<StylizedCharacterMesh appearance={appearance} joints={joints} />}
+        />
+      </group>
+    </RigidBody>
+  );
+};

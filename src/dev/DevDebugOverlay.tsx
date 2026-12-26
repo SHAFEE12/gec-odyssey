@@ -1,0 +1,317 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { perfMonitor } from '../engine/perfMonitor';
+import { liveCampusClock, formatCampusTime } from '../simulation/campusClock';
+import { useGameStore } from '../state/gameStore';
+import { useBadmintonStore } from '../sports/badmintonStore';
+import { useProgressionStore } from '../missions/progressionStore';
+import {
+  BENCHMARK_SCENARIOS,
+  BenchmarkFrameSample,
+  BenchmarkResult,
+  captureCurrentPerfSample,
+  computeBenchmarkStats,
+  downloadBenchmarkJson,
+} from './benchmarkRunner';
+import {
+  DEV_SPAWN_LOCATIONS,
+  devPendingReposition,
+  useDevDebugStore,
+} from './devDebugStore';
+
+/**
+ * DEV-ONLY Developer Debug Panel (F2).
+ * Stripped cleanly from production builds via conditional `import.meta.env.DEV` loading.
+ */
+export const DevDebugOverlay: React.FC = () => {
+  const isOpen = useDevDebugStore((s) => s.isOpen);
+  const toggleOpen = useDevDebugStore((s) => s.toggleOpen);
+  const showPhysicsColliders = useDevDebugStore((s) => s.showPhysicsColliders);
+  const togglePhysicsColliders = useDevDebugStore((s) => s.togglePhysicsColliders);
+  const showNpcGraph = useDevDebugStore((s) => s.showNpcGraph);
+  const toggleNpcGraph = useDevDebugStore((s) => s.toggleNpcGraph);
+  const showInteractZones = useDevDebugStore((s) => s.showInteractZones);
+  const toggleInteractZones = useDevDebugStore((s) => s.toggleInteractZones);
+  const selectedSpawnId = useDevDebugStore((s) => s.selectedSpawnId);
+  const setSelectedSpawnId = useDevDebugStore((s) => s.setSelectedSpawnId);
+
+  const telemetry = useGameStore((s) => s.telemetry);
+  const currentInterior = useGameStore((s) => s.currentInterior);
+  const playerMode = useGameStore((s) => s.playerMode);
+  const timeScale = useGameStore((s) => s.timeScale);
+  const setTimeScale = useGameStore((s) => s.setTimeScale);
+  const setClockDisplay = useGameStore((s) => s.setClockDisplay);
+  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const weatherMode = useGameStore((s) => s.weatherMode);
+  const setWeatherMode = useGameStore((s) => s.setWeatherMode);
+  const matchState = useBadmintonStore((s) => s.matchState);
+
+  const [scenarioId, setScenarioId] = useState<string>(BENCHMARK_SCENARIOS[0].id);
+  const [benchActive, setBenchActive] = useState(false);
+  const [benchDuration, setBenchDuration] = useState<30 | 60>(30);
+  const [benchRemaining, setBenchRemaining] = useState(0);
+  const [lastBenchResult, setLastBenchResult] = useState<BenchmarkResult | null>(null);
+  const benchSamplesRef = useRef<BenchmarkFrameSample[]>([]);
+  const longTasksRef = useRef(0);
+
+  useEffect(() => {
+    if (!benchActive) return;
+    benchSamplesRef.current = [];
+    longTasksRef.current = 0;
+    const startMs = performance.now();
+    const endMs = startMs + benchDuration * 1000;
+    setBenchRemaining(benchDuration);
+
+    let observer: PerformanceObserver | null = null;
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        observer = new PerformanceObserver((list) => {
+          longTasksRef.current += list.getEntries().length;
+        });
+        observer.observe({ entryTypes: ['longtask'] });
+      } catch {
+        // longtask observer unsupported in this browser
+      }
+    }
+
+    const sampleTimer = window.setInterval(() => {
+      const now = performance.now();
+      benchSamplesRef.current.push(captureCurrentPerfSample());
+      const rem = Math.max(0, Math.ceil((endMs - now) / 1000));
+      setBenchRemaining(rem);
+      if (now >= endMs) {
+        window.clearInterval(sampleTimer);
+        observer?.disconnect();
+        const result = computeBenchmarkStats(
+          benchSamplesRef.current,
+          longTasksRef.current,
+          perfMonitor.initTimings,
+          scenarioId,
+          graphicsQuality,
+          weatherMode,
+          benchDuration
+        );
+        setLastBenchResult(result);
+        setBenchActive(false);
+      }
+    }, 250);
+
+    return () => {
+      window.clearInterval(sampleTimer);
+      observer?.disconnect();
+    };
+  }, [benchActive, benchDuration, scenarioId, graphicsQuality, weatherMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'F2' && !e.repeat) {
+        toggleOpen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleOpen]);
+
+  if (!isOpen) return null;
+
+  const handleSafeReposition = () => {
+    const target = DEV_SPAWN_LOCATIONS.find((l) => l.id === selectedSpawnId);
+    if (!target) return;
+
+    // Clear stale active vehicle, sports, dialogue & sitting states safely
+    const gs = useGameStore.getState();
+    if (gs.playerMode === 'DRIVING') {
+      gs.exitVehicle(target.position);
+      gs.clearPendingExitPos();
+    }
+    gs.standUp();
+    gs.closeDialogue();
+    gs.setMapOpen(false);
+    useBadmintonStore.getState().exitMatch();
+    useProgressionStore.getState().cancelRace();
+
+    devPendingReposition.pos = [...target.position];
+  };
+
+  const setSimHour = (hour: number) => {
+    liveCampusClock.totalMinutes = hour * 60;
+    setClockDisplay(formatCampusTime(liveCampusClock.totalMinutes));
+  };
+
+  const perf = perfMonitor.latest;
+
+  return (
+    <div className="dev-debug-panel">
+      <div className="dev-debug-head">
+        <b>DEV DEBUG [F2]</b>
+        <button className="seg-btn" onClick={toggleOpen}>
+          HIDE
+        </button>
+      </div>
+
+      <div className="dev-debug-grid">
+        <span>Coords</span>
+        <b>
+          {telemetry.position[0].toFixed(1)}, {telemetry.position[1].toFixed(1)},{' '}
+          {telemetry.position[2].toFixed(1)}
+        </b>
+        <span>Interior</span>
+        <b>
+          {currentInterior.buildingId
+            ? `${currentInterior.roomName ?? currentInterior.buildingId} (${currentInterior.floor === 1 ? '1F' : 'GF'})`
+            : 'Outdoor'}
+        </b>
+        <span>Mode / Sport</span>
+        <b>
+          {playerMode} / {matchState}
+        </b>
+        <span>Perf</span>
+        <b>
+          {perf.avgFps} FPS • {perf.drawCalls} DC • {Math.round(perf.triangles / 1000)}k Δ
+        </b>
+      </div>
+
+      <div className="dev-debug-section">
+        <label>Test Spawn Location</label>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <select
+            className="dev-select"
+            value={selectedSpawnId}
+            onChange={(e) => setSelectedSpawnId(e.target.value)}
+          >
+            {DEV_SPAWN_LOCATIONS.map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                {loc.label}
+              </option>
+            ))}
+          </select>
+          <button className="seg-btn active" onClick={handleSafeReposition}>
+            WARP
+          </button>
+        </div>
+      </div>
+
+      <div className="dev-debug-section">
+        <label>Simulation Time</label>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {[1, 10, 60].map((s) => (
+            <button
+              key={s}
+              className={`seg-btn ${timeScale === s ? 'active' : ''}`}
+              onClick={() => setTimeScale(s)}
+            >
+              {s}x
+            </button>
+          ))}
+          {[
+            ['08:30', 8.5],
+            ['13:00', 13],
+            ['18:30', 18.5],
+            ['22:00', 22],
+          ].map(([lbl, h]) => (
+            <button key={lbl} className="seg-btn" onClick={() => setSimHour(Number(h))}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="dev-debug-section">
+        <label>Visualizers</label>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          <button
+            className={`seg-btn ${showPhysicsColliders ? 'active' : ''}`}
+            onClick={togglePhysicsColliders}
+          >
+            COLLIDERS
+          </button>
+          <button
+            className={`seg-btn ${showNpcGraph ? 'active' : ''}`}
+            onClick={toggleNpcGraph}
+          >
+            NPC GRAPH
+          </button>
+          <button
+            className={`seg-btn ${showInteractZones ? 'active' : ''}`}
+            onClick={toggleInteractZones}
+          >
+            ZONES
+          </button>
+        </div>
+      </div>
+
+      <div className="dev-debug-section">
+        <label>Benchmark (Dev Only)</label>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+          <select
+            className="dev-select"
+            value={scenarioId}
+            disabled={benchActive}
+            onChange={(e) => setScenarioId(e.target.value)}
+          >
+            {BENCHMARK_SCENARIOS.map((sc) => (
+              <option key={sc.id} value={sc.id}>
+                {sc.label}
+              </option>
+            ))}
+          </select>
+          <button
+            className="seg-btn"
+            disabled={benchActive}
+            onClick={() => {
+              const sc = BENCHMARK_SCENARIOS.find((s) => s.id === scenarioId);
+              if (!sc) return;
+              liveCampusClock.totalMinutes = sc.simHour * 60;
+              setClockDisplay(formatCampusTime(liveCampusClock.totalMinutes));
+              setWeatherMode(sc.weather);
+              devPendingReposition.pos = [...sc.position];
+            }}
+          >
+            SETUP
+          </button>
+        </div>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          <button
+            className={`seg-btn ${benchActive && benchDuration === 30 ? 'active' : ''}`}
+            disabled={benchActive}
+            onClick={() => {
+              setBenchDuration(30);
+              setBenchActive(true);
+            }}
+          >
+            RUN 30s
+          </button>
+          <button
+            className={`seg-btn ${benchActive && benchDuration === 60 ? 'active' : ''}`}
+            disabled={benchActive}
+            onClick={() => {
+              setBenchDuration(60);
+              setBenchActive(true);
+            }}
+          >
+            RUN 60s
+          </button>
+          {benchActive && (
+            <button className="seg-btn" onClick={() => setBenchActive(false)}>
+              STOP ({benchRemaining}s)
+            </button>
+          )}
+          {lastBenchResult && !benchActive && (
+            <button
+              className="seg-btn active"
+              onClick={() => downloadBenchmarkJson(lastBenchResult)}
+            >
+              EXPORT JSON
+            </button>
+          )}
+        </div>
+        {lastBenchResult && !benchActive && (
+          <div style={{ marginTop: 6, fontSize: 11, color: '#cbd5e1' }}>
+            Avg {lastBenchResult.avgFps} FPS • Med {lastBenchResult.medianFps} • 1% Low{' '}
+            {lastBenchResult.onePercentLowFps} • p95 {lastBenchResult.frameTimeMs.p95}ms •{' '}
+            {lastBenchResult.drawCallsAvg} DC
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
