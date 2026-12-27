@@ -21,6 +21,7 @@ class AudioManager {
   private sfxVol = 0.85;
   private ambienceVol = 0.6;
   private muted = false;
+  private voiceDucking = false;
   private active = false;
   private indoor = false;
   private zoneId: AudioZoneId = 'main_gate';
@@ -36,6 +37,8 @@ class AudioManager {
   private rainGainNode: GainNode | null = null;
   private rivalOsc: OscillatorNode | null = null;
   private rivalGain: GainNode | null = null;
+  private trafficOsc: OscillatorNode | null = null;
+  private trafficGain: GainNode | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineSubOsc: OscillatorNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
@@ -45,6 +48,7 @@ class AudioManager {
   private surfaceGain: GainNode | null = null;
   private lastBrakeScreechMs = 0;
   private lastCycleClickMs = 0;
+  private lastGear = 0;
 
   public unlockAndStart(): void {
     try {
@@ -242,6 +246,33 @@ class AudioManager {
     osc.stop(now + 0.14);
   }
 
+  public playWaterSplash(intensity = 0.7): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.active || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    if (!this.dedup.canPlay('water_splash', 180)) return;
+
+    const now = this.ctx.currentTime;
+    const level = Math.min(0.24, Math.max(0.04, 0.14 * intensity));
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1600, now);
+    filter.frequency.exponentialRampToValueAtTime(520, now + 0.24);
+    filter.Q.value = 0.85;
+
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(level, now + 0.02);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now, Math.random() * 1.1, 0.28);
+  }
+
   public playDoorToggle(isOpen: boolean): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     if (this.ctx.state !== 'running') return;
@@ -318,10 +349,13 @@ class AudioManager {
   public updateVehicleAudio(opts: {
     active: boolean;
     kind: 'motorcycle' | 'bicycle' | 'car';
+    performanceTier?: 'standard' | 'sport' | 'racing';
+    gear?: number;
     speedMs: number;
     rpmNorm: number;
     throttleLoad: number;
     isBraking: boolean;
+    isDrifting?: boolean;
     isPedaling: boolean;
     surfaceNoiseGain: number;
     surfaceNoiseFreqHz: number;
@@ -360,21 +394,30 @@ class AudioManager {
       const rpm = Math.max(0, Math.min(1, opts.rpmNorm));
       const load = Math.max(0, Math.min(1, opts.throttleLoad));
       const isCar = opts.kind === 'car';
-      const baseHz = isCar ? 40 : 54;
-      const spanHz = isCar ? 82 : 126;
+      const isSport = opts.performanceTier === 'sport';
+      const baseHz = isCar ? (isSport ? 46 : 40) : isSport ? 66 : 54;
+      const spanHz = isCar ? (isSport ? 105 : 82) : isSport ? 165 : 126;
       const freq = baseHz + rpm * spanHz;
-      const cutoff = (isCar ? 150 : 210) + rpm * (isCar ? 380 : 620) + load * 260;
-      const level = (isCar ? 0.032 : 0.038) + rpm * 0.032 + load * 0.025;
+      const cutoff = (isCar ? 150 : isSport ? 280 : 210) + rpm * (isCar ? 420 : 720) + load * 280;
+      const level = (isCar ? 0.032 : 0.038) + rpm * 0.034 + load * 0.025;
 
-      this.engineOsc.frequency.setTargetAtTime(freq, now, 0.06);
-      this.engineSubOsc?.frequency.setTargetAtTime(freq * 0.5, now, 0.06);
-      this.engineFilter?.frequency.setTargetAtTime(cutoff, now, 0.07);
-      this.engineGain?.gain.setTargetAtTime(level, now, 0.07);
-    } else if (this.engineGain) {
-      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.1);
+      this.engineOsc.frequency.setTargetAtTime(freq, now, 0.05);
+      this.engineSubOsc?.frequency.setTargetAtTime(freq * 0.5, now, 0.05);
+      this.engineFilter?.frequency.setTargetAtTime(cutoff, now, 0.06);
+      this.engineGain?.gain.setTargetAtTime(level, now, 0.06);
+
+      if (opts.gear !== undefined && opts.gear > 0 && this.lastGear > 0 && opts.gear !== this.lastGear) {
+        this.playGearShift(opts.gear > this.lastGear);
+      }
+      this.lastGear = opts.gear ?? 0;
+    } else {
+      this.lastGear = 0;
+      if (this.engineGain) {
+        this.engineGain.gain.setTargetAtTime(0.0001, now, 0.1);
+      }
     }
 
-    // 2. Tire / surface rolling noise (all moving vehicles)
+    // 2. Tire / surface rolling noise + wind rush + continuous drift skid
     if (canPlay && this.noiseBuffer && Math.abs(opts.speedMs) > 0.35) {
       if (!this.surfaceNoiseSrc) {
         const src = this.ctx.createBufferSource();
@@ -395,11 +438,18 @@ class AudioManager {
         this.surfaceGain = gain;
       }
 
-      const speedNorm = Math.min(1, Math.abs(opts.speedMs) / 18);
-      const targetFreq = opts.surfaceNoiseFreqHz + speedNorm * (opts.isWet ? 480 : 240);
-      const targetGain = opts.surfaceNoiseGain * speedNorm * (opts.isBraking ? 1.45 : 1.0);
-      this.surfaceFilter?.frequency.setTargetAtTime(targetFreq, now, 0.08);
-      this.surfaceGain?.gain.setTargetAtTime(targetGain, now, 0.08);
+      const speedNorm = Math.min(1, Math.abs(opts.speedMs) / 28);
+      const windRush = Math.max(0, (Math.abs(opts.speedMs) - 9.5) / 14) * 0.025;
+      const driftBoost = opts.isDrifting ? 0.048 : 0;
+      const targetFreq =
+        (opts.isDrifting ? 1580 : opts.surfaceNoiseFreqHz) +
+        speedNorm * (opts.isWet ? 480 : 260) +
+        windRush * 10000;
+      const targetGain =
+        opts.surfaceNoiseGain * speedNorm * (opts.isBraking ? 1.45 : 1.0) + windRush + driftBoost;
+      this.surfaceFilter?.frequency.setTargetAtTime(targetFreq, now, 0.07);
+      this.surfaceFilter?.Q.setTargetAtTime(opts.isDrifting ? 4.2 : 1.1, now, 0.07);
+      this.surfaceGain?.gain.setTargetAtTime(targetGain, now, 0.07);
     } else if (this.surfaceGain) {
       this.surfaceGain.gain.setTargetAtTime(0.0001, now, 0.1);
     }
@@ -491,6 +541,52 @@ class AudioManager {
     noise.start(now, 0, 0.2);
   }
 
+  public playGearShift(upshift: boolean): void {
+    if (!this.ctx || !this.sfxGain || this.muted || !this.active) return;
+    if (this.ctx.state !== 'running') return;
+    if (!this.dedup.canPlay('gear_shift', 180)) return;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(upshift ? 115 : 165, now);
+    osc.frequency.exponentialRampToValueAtTime(upshift ? 72 : 110, now + 0.055);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  public playCollisionSeverity(
+    severity: 'none' | 'minor' | 'moderate' | 'severe',
+    isMetalOrVehicle = true
+  ): void {
+    if (severity === 'none') return;
+    const intensity = severity === 'minor' ? 0.35 : severity === 'moderate' ? 0.72 : 1.0;
+    this.playVehicleCollision(intensity);
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted || !this.active) return;
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = isMetalOrVehicle ? (severity === 'severe' ? 1450 : 1100) : 420;
+    filter.Q.value = isMetalOrVehicle ? 2.2 : 0.9;
+    const gain = this.ctx.createGain();
+    const dur = severity === 'severe' ? 0.34 : severity === 'moderate' ? 0.22 : 0.12;
+    gain.gain.setValueAtTime(intensity * 0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    noise.start(now, 0, dur + 0.02);
+  }
+
   public playVehicleCollision(intensity: number): void {
     if (!this.ctx || !this.sfxGain || this.muted || !this.active) return;
     if (this.ctx.state !== 'running') return;
@@ -508,6 +604,32 @@ class AudioManager {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.2);
+  }
+
+  public updateNearestTrafficAudio(active: boolean, distance: number, speedKmh: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const atten = computeDistanceAttenuation(distance, 2.5, 24.0);
+
+    if (active && this.active && !this.muted && this.ctx.state === 'running' && atten > 0.02 && speedKmh > 4) {
+      if (!this.trafficOsc) {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.value = 52;
+        gain.gain.value = 0.0001;
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start();
+        this.trafficOsc = osc;
+        this.trafficGain = gain;
+      }
+      const norm = Math.min(1, Math.abs(speedKmh) / 65);
+      this.trafficOsc.frequency.setTargetAtTime(48 + norm * 68, now, 0.1);
+      this.trafficGain?.gain.setTargetAtTime(atten * 0.024, now, 0.1);
+    } else if (this.trafficGain) {
+      this.trafficGain.gain.setTargetAtTime(0.0001, now, 0.12);
+    }
   }
 
   /**
@@ -641,17 +763,34 @@ class AudioManager {
     this.rainGainNode = null;
     this.rivalOsc = null;
     this.rivalGain = null;
+    this.trafficOsc = null;
+    this.trafficGain = null;
     this.dedup.reset();
     this.ambienceStarted = false;
+  }
+
+  public getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  public setVoiceDucking(ducking: boolean): void {
+    if (this.voiceDucking === ducking) return;
+    this.voiceDucking = ducking;
+    this.applyVolumes();
+  }
+
+  public isVoiceDucking(): boolean {
+    return this.voiceDucking;
   }
 
   private applyVolumes(): void {
     if (!this.ctx || !this.masterGain || !this.sfxGain || !this.ambienceGain) return;
     const now = this.ctx.currentTime;
     const master = this.muted ? 0 : this.masterVol;
+    const duckMul = this.voiceDucking ? 0.62 : 1;
     this.masterGain.gain.setTargetAtTime(master, now, 0.05);
-    this.sfxGain.gain.setTargetAtTime(this.sfxVol, now, 0.05);
-    this.ambienceGain.gain.setTargetAtTime(this.active ? this.ambienceVol : 0, now, 0.15);
+    this.sfxGain.gain.setTargetAtTime(this.sfxVol * duckMul, now, 0.08);
+    this.ambienceGain.gain.setTargetAtTime((this.active ? this.ambienceVol : 0) * duckMul, now, 0.15);
   }
 
   private startAmbience(): void {

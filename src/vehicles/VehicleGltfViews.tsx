@@ -6,9 +6,19 @@ import { useCharacterStore } from '../character/characterStore';
 import { assetManager } from '../assets/assetManager';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
-import { StylizedCharacterMesh } from '../character/StylizedCharacterMesh';
+import {
+  applyPoseToJoints,
+  CharacterJointRefs,
+  StylizedCharacterMesh,
+} from '../character/StylizedCharacterMesh';
 import { computeCharacterPose, createNeutralPose } from '../character/characterAnimator';
 import { CharacterPose } from '../character/characterTypes';
+import {
+  buildBicycleWheelRig,
+  buildCarWheelRig,
+  buildSportsBikeWheelRig,
+  WheelPivotRig,
+} from './wheelRigHelper';
 
 const VehicleContactShadow: React.FC<{ width: number; length: number }> = ({ width, length }) => {
   const shadowTex = useMemo(() => assetManager.getContactShadowTexture(), []);
@@ -49,6 +59,8 @@ export interface SeatedAvatarRiderProps {
   steerPivotRef?: React.RefObject<THREE.Group>;
   pedalCrankRef?: React.RefObject<THREE.Group>;
   armReachDelta?: number;
+  lightweight?: boolean;
+  shirtColor?: string;
 }
 
 export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
@@ -57,13 +69,38 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
   steerPivotRef,
   pedalCrankRef,
   armReachDelta = 0,
+  lightweight = false,
+  shirtColor,
 }) => {
   const appearance = useCharacterStore((s) => s.appearance);
+  const effectiveAppearance = useMemo(
+    () => (shirtColor ? { ...appearance, topColor: shirtColor } : appearance),
+    [appearance, shirtColor]
+  );
   const playerAvatarAsset = getCampusAsset('character.player.default');
   const riderPoseRef = useRef<CharacterPose>(createNeutralPose());
   const elapsedRef = useRef(0);
 
-  // Initialize exact riding pose immediately so rider never flashes standing/T-pose on mount
+  const bodyRigRef = useRef<THREE.Group>(null);
+  const leftLegRef = useRef<THREE.Group>(null);
+  const rightLegRef = useRef<THREE.Group>(null);
+  const leftKneeRef = useRef<THREE.Group>(null);
+  const rightKneeRef = useRef<THREE.Group>(null);
+  const leftArmRef = useRef<THREE.Group>(null);
+  const rightArmRef = useRef<THREE.Group>(null);
+  const jointRefs = useMemo<CharacterJointRefs>(
+    () => ({
+      bodyRig: bodyRigRef,
+      leftLeg: leftLegRef,
+      rightLeg: rightLegRef,
+      leftKnee: leftKneeRef,
+      rightKnee: rightKneeRef,
+      leftArm: leftArmRef,
+      rightArm: rightArmRef,
+    }),
+    []
+  );
+
   useMemo(() => {
     computeCharacterPose(mode, 0, riderPoseRef.current);
   }, [mode]);
@@ -77,24 +114,27 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     const p = riderPoseRef.current;
     computeCharacterPose(mode, cycle, p);
 
-    // Subtle handlebar turn counter-reach + cornering gaze look-ahead
     const steer = steerPivotRef?.current?.rotation.y ?? 0;
     const clampedSteer = Math.max(-0.55, Math.min(0.55, steer));
     p.leftArmX += armReachDelta + clampedSteer * 0.14;
     p.rightArmX += armReachDelta - clampedSteer * 0.14;
     p.torsoRoll = clampedSteer * 0.14;
     p.headYaw = (p.headYaw ?? 0) + clampedSteer * 0.32;
+
+    if (lightweight || !playerAvatarAsset?.modelUrl) {
+      applyPoseToJoints(jointRefs, p);
+    }
   });
 
   const fallbackCharacter = (
-    <group position={[0, 0.72, 0]} scale={[0.9, 0.9, 0.9]}>
-      <StylizedCharacterMesh appearance={appearance} />
+    <group position={[0, 0, 0]} scale={[0.9, 0.9, 0.9]}>
+      <StylizedCharacterMesh appearance={effectiveAppearance} joints={jointRefs} castShadow={false} />
     </group>
   );
 
   return (
     <group position={offset}>
-      {playerAvatarAsset?.modelUrl ? (
+      {!lightweight && playerAvatarAsset?.modelUrl ? (
         <AvatarGltfView
           url={playerAvatarAsset.modelUrl}
           poseRef={riderPoseRef}
@@ -119,6 +159,11 @@ interface MotorcycleGltfViewProps {
   frontWheelRef: React.RefObject<THREE.Group>;
   rearWheelRef: React.RefObject<THREE.Group>;
   isDriven: boolean;
+  hideRider?: boolean;
+  animateWheels?: boolean;
+  showRider?: boolean;
+  lightweightRider?: boolean;
+  riderAccentColor?: string;
   scale?: number;
   yOffset?: number;
 }
@@ -130,9 +175,16 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   frontWheelRef,
   rearWheelRef,
   isDriven,
+  hideRider = false,
+  animateWheels,
+  showRider,
+  lightweightRider = false,
+  riderAccentColor,
   scale = 0.78,
   yOffset = 0,
 }) => {
+  const shouldAnimate = animateWheels ?? isDriven;
+  const shouldRenderRider = showRider ?? (isDriven && !hideRider);
   const gltf = useGLTF(url);
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
 
@@ -140,26 +192,72 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
     fSteer: THREE.Object3D | null;
     fSpin: THREE.Object3D | null;
     bSpin: THREE.Object3D | null;
-  }>({ fSteer: null, fSpin: null, bSpin: null });
+    fSusp: THREE.Object3D | null;
+    bSusp: THREE.Object3D | null;
+    fSuspBaseY: number;
+    bSuspBaseY: number;
+    rig: WheelPivotRig | null;
+  }>({
+    fSteer: null,
+    fSpin: null,
+    bSpin: null,
+    fSusp: null,
+    bSusp: null,
+    fSuspBaseY: 0,
+    bSuspBaseY: 0,
+    rig: null,
+  });
 
   useEffect(() => {
-    const isHeavyMoto = url.includes('sports_bike');
+    const isSportsBike = url.includes('sports_bike');
     cloned.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
-        m.castShadow = !isHeavyMoto;
+        m.castShadow = !isSportsBike;
         m.receiveShadow = true;
       }
     });
+
+    let rig: WheelPivotRig | null = null;
+    let fSteer = cloned.getObjectByName('bone_wheel_F_steer') ?? null;
+    let fSpin =
+      cloned.getObjectByName('bone_wheel_F_rotation') ??
+      cloned.getObjectByName('Wheel_F') ??
+      null;
+    let bSpin =
+      cloned.getObjectByName('bone_wheel_B_rotation') ??
+      cloned.getObjectByName('Wheel_B') ??
+      null;
+    const fSusp = cloned.getObjectByName('bone_wheel_F_suspension') ?? null;
+    const bSusp = cloned.getObjectByName('bone_wheel_B_suspension') ?? null;
+
+    if (isSportsBike && !fSpin && !bSpin) {
+      rig = buildSportsBikeWheelRig(cloned);
+      fSteer = rig.flSteer ?? null;
+      fSpin = rig.flSpin ?? null;
+      bSpin = rig.rlSpin ?? null;
+    }
+
     nodesRef.current = {
-      fSteer: cloned.getObjectByName('bone_wheel_F_steer') ?? null,
-      fSpin: cloned.getObjectByName('bone_wheel_F_rotation') ?? cloned.getObjectByName('Wheel_F') ?? null,
-      bSpin: cloned.getObjectByName('bone_wheel_B_rotation') ?? cloned.getObjectByName('Wheel_B') ?? null,
+      fSteer,
+      fSpin,
+      bSpin,
+      fSusp,
+      bSusp,
+      fSuspBaseY: fSusp?.position.y ?? 0,
+      bSuspBaseY: bSusp?.position.y ?? 0,
+      rig,
+    };
+
+    return () => {
+      if (rig) {
+        for (const g of rig.disposables) g.dispose();
+      }
     };
   }, [cloned, url]);
 
   useFrame(() => {
-    if (!isDriven) return;
+    if (!shouldAnimate) return;
     const n = nodesRef.current;
     if (n.fSteer && steerPivotRef.current) {
       n.fSteer.rotation.y = steerPivotRef.current.rotation.y;
@@ -170,6 +268,12 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
     if (n.bSpin && rearWheelRef.current) {
       n.bSpin.rotation.x = rearWheelRef.current.rotation.x;
     }
+    if (n.fSusp && frontWheelRef.current) {
+      n.fSusp.position.y = n.fSuspBaseY + frontWheelRef.current.position.y;
+    }
+    if (n.bSusp && rearWheelRef.current) {
+      n.bSusp.position.y = n.bSuspBaseY + rearWheelRef.current.position.y;
+    }
   });
 
   return (
@@ -179,12 +283,14 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
       <group ref={rearWheelRef} visible={false} />
       <VehicleContactShadow width={1.2} length={2.5} />
       <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
-      {isDriven && (
+      {shouldRenderRider && (
         <SeatedAvatarRider
           offset={[0, 0.05, -0.22]}
           mode="ride_moto"
           steerPivotRef={steerPivotRef}
           armReachDelta={url.includes('sports_bike') ? -0.16 : 0}
+          lightweight={lightweightRider}
+          shirtColor={riderAccentColor}
         />
       )}
     </group>
@@ -211,6 +317,11 @@ interface BicycleGltfViewProps {
   rearWheelRef: React.RefObject<THREE.Group>;
   pedalCrankRef: React.RefObject<THREE.Group>;
   isDriven: boolean;
+  hideRider?: boolean;
+  animateWheels?: boolean;
+  showRider?: boolean;
+  lightweightRider?: boolean;
+  riderAccentColor?: string;
   yOffset?: number;
 }
 
@@ -222,10 +333,18 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
   rearWheelRef,
   pedalCrankRef,
   isDriven,
+  hideRider = false,
+  animateWheels,
+  showRider,
+  lightweightRider = false,
+  riderAccentColor,
   yOffset = 0.01,
 }) => {
+  const shouldAnimate = animateWheels ?? isDriven;
+  const shouldRenderRider = showRider ?? (isDriven && !hideRider);
   const gltf = useGLTF(url);
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const rigRef = useRef<WheelPivotRig | null>(null);
 
   useEffect(() => {
     cloned.traverse((obj) => {
@@ -235,7 +354,35 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
         m.receiveShadow = true;
       }
     });
+    const rig = buildBicycleWheelRig(cloned);
+    rigRef.current = rig;
+    return () => {
+      for (const g of rig.disposables) g.dispose();
+    };
   }, [cloned]);
+
+  useFrame(() => {
+    if (!shouldAnimate) return;
+    const rig = rigRef.current;
+    if (!rig) return;
+    if (rig.flSteer && steerPivotRef.current) {
+      rig.flSteer.rotation.y = steerPivotRef.current.rotation.y;
+    }
+    if (rig.flSpin && frontWheelRef.current) {
+      // Huffy GLB is rotated Math.PI around Y so wheel spin around local +X is negated to roll forward (+Z)
+      rig.flSpin.rotation.x = -frontWheelRef.current.rotation.x;
+    }
+    if (rig.rlSpin && rearWheelRef.current) {
+      rig.rlSpin.rotation.x = -rearWheelRef.current.rotation.x;
+    }
+    if (rig.pedalCrank && pedalCrankRef.current) {
+      const crankX = pedalCrankRef.current.rotation.x;
+      rig.pedalCrank.rotation.x = -crankX;
+      // Keep both pedals horizontal as the crankset orbits
+      if (rig.pedalLSpindle) rig.pedalLSpindle.rotation.x = crankX;
+      if (rig.pedalRSpindle) rig.pedalRSpindle.rotation.x = crankX;
+    }
+  });
 
   return (
     <group ref={tiltGroupRef} position={[0, -0.56, 0]}>
@@ -244,13 +391,18 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
       <group ref={rearWheelRef} visible={false} />
       <group ref={pedalCrankRef} visible={false} />
       <VehicleContactShadow width={0.95} length={2.1} />
-      <primitive object={cloned} position={[0, yOffset, 0]} scale={[0.0095, 0.0095, 0.0095]} />
-      {isDriven && (
+      {/* Rotate Huffy Del Lusso 180° around Y so front wheel & handlebars point +Z forward */}
+      <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]}>
+        <primitive object={cloned} scale={[0.0095, 0.0095, 0.0095]} />
+      </group>
+      {shouldRenderRider && (
         <SeatedAvatarRider
-          offset={[0, 0.16, -0.22]}
+          offset={[0, -0.035, -0.27]}
           mode="ride_bike"
           steerPivotRef={steerPivotRef}
           pedalCrankRef={pedalCrankRef}
+          lightweight={lightweightRider}
+          shirtColor={riderAccentColor}
         />
       )}
     </group>
@@ -278,8 +430,13 @@ interface CarGltfViewProps {
   frWheelSpinRef: React.RefObject<THREE.Group>;
   rlWheelSpinRef: React.RefObject<THREE.Group>;
   rrWheelSpinRef: React.RefObject<THREE.Group>;
+  flSuspRef?: React.RefObject<THREE.Group>;
+  frSuspRef?: React.RefObject<THREE.Group>;
+  rlSuspRef?: React.RefObject<THREE.Group>;
+  rrSuspRef?: React.RefObject<THREE.Group>;
   isDriven: boolean;
   isBraking: boolean;
+  animateWheels?: boolean;
   scale?: number;
   yOffset?: number;
 }
@@ -293,51 +450,31 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   frWheelSpinRef,
   rlWheelSpinRef,
   rrWheelSpinRef,
+  flSuspRef,
+  frSuspRef,
+  rlSuspRef,
+  rrSuspRef,
   isDriven,
   isBraking,
+  animateWheels,
   scale = 0.84,
   yOffset = 0.41,
 }) => {
+  const shouldAnimate = animateWheels ?? isDriven;
   const gltf = useGLTF(url);
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
 
-  const wheelRefs = useRef<{
-    flPivot: THREE.Object3D[];
-    frPivot: THREE.Object3D[];
-    flSpin: THREE.Object3D[];
-    frSpin: THREE.Object3D[];
-    rlSpin: THREE.Object3D[];
-    rrSpin: THREE.Object3D[];
+  const rigRef = useRef<{
+    rig: WheelPivotRig | null;
     tailMats: THREE.MeshStandardMaterial[];
-    useYUpSteer: boolean;
+    suspBaseY: [number, number, number, number];
   }>({
-    flPivot: [],
-    frPivot: [],
-    flSpin: [],
-    frSpin: [],
-    rlSpin: [],
-    rrSpin: [],
+    rig: null,
     tailMats: [],
-    useYUpSteer: false,
+    suspBaseY: [0, 0, 0, 0],
   });
 
   useEffect(() => {
-    const isCamaro = url.includes('camaro');
-    const flRim = cloned.getObjectByName(isCamaro ? 'che_camaroz28_79_lod0_wheel_rim_' : 'WheelFrontL');
-    const frRim = cloned.getObjectByName(isCamaro ? 'che_camaroz28_79_lod0_wheel_rim_002' : 'WheelFrontR');
-    const rlRim = cloned.getObjectByName(isCamaro ? 'che_camaroz28_79_lod0_wheel_rim_001' : 'WheelRearL');
-    const rrRim = cloned.getObjectByName(isCamaro ? 'che_camaroz28_79_lod0_wheel_rim_003' : 'WheelRearR');
-
-    const flTire = isCamaro ? cloned.getObjectByName('che_camaroz28_79_wheel_wheel_tire_') : cloned.getObjectByName('WheelFrontLRim');
-    const frTire = isCamaro ? cloned.getObjectByName('che_camaroz28_79_wheel_wheel_tire_002') : cloned.getObjectByName('WheelFrontRRim');
-    const rlTire = isCamaro ? cloned.getObjectByName('che_camaroz28_79_wheel_wheel_tire_001') : cloned.getObjectByName('WheelRearLRim');
-    const rrTire = isCamaro ? cloned.getObjectByName('che_camaroz28_79_wheel_wheel_tire_003') : cloned.getObjectByName('WheelRearRRim');
-
-    if (!isCamaro) {
-      if (flRim) flRim.rotation.z = 0;
-      if (frRim) frRim.rotation.z = 0;
-    }
-
     const isHeavyCar = url.includes('jeep_wrangler');
     const tailMats: THREE.MeshStandardMaterial[] = [];
     cloned.traverse((obj) => {
@@ -359,62 +496,79 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
       }
     });
 
-    const compact = (arr: (THREE.Object3D | undefined)[]) =>
-      arr.filter((x): x is THREE.Object3D => Boolean(x));
-
-    wheelRefs.current = {
-      flPivot: compact(isCamaro ? [flRim, flTire] : [flRim]),
-      frPivot: compact(isCamaro ? [frRim, frTire] : [frRim]),
-      flSpin: compact(isCamaro ? [flRim, flTire] : [flTire ?? flRim]),
-      frSpin: compact(isCamaro ? [frRim, frTire] : [frTire ?? frRim]),
-      rlSpin: compact(isCamaro ? [rlRim, rlTire] : [rlTire ?? rlRim]),
-      rrSpin: compact(isCamaro ? [rrRim, rrTire] : [rrTire ?? rrRim]),
+    const rig = buildCarWheelRig(cloned, url);
+    rigRef.current = {
+      rig,
       tailMats,
-      useYUpSteer: isCamaro,
+      suspBaseY: [
+        rig.flSusp?.position.y ?? 0,
+        rig.frSusp?.position.y ?? 0,
+        rig.rlSusp?.position.y ?? 0,
+        rig.rrSusp?.position.y ?? 0,
+      ],
     };
 
     return () => {
-      for (const mat of tailMats) {
-        mat.dispose();
-      }
+      for (const mat of tailMats) mat.dispose();
+      for (const g of rig.disposables) g.dispose();
     };
   }, [cloned, url]);
 
   useFrame(() => {
-    if (!isDriven) return;
-    const w = wheelRefs.current;
-    const steerY = flWheelPivotRef.current?.rotation.y ?? 0;
-    const spinX = flWheelSpinRef.current?.rotation.x ?? 0;
-    for (const o of w.flPivot) {
-      if (w.useYUpSteer) o.rotation.y = steerY;
-      else o.rotation.z = steerY;
+    if (!shouldAnimate) return;
+    const { rig, suspBaseY } = rigRef.current;
+    if (!rig) return;
+
+    const steerL = flWheelPivotRef.current?.rotation.y ?? 0;
+    const steerR = frWheelPivotRef.current?.rotation.y ?? steerL;
+    if (rig.flSteer) rig.flSteer.rotation.y = steerL;
+    if (rig.frSteer) rig.frSteer.rotation.y = steerR;
+
+    if (rig.flSpin && flWheelSpinRef.current) rig.flSpin.rotation.x = flWheelSpinRef.current.rotation.x;
+    if (rig.frSpin && frWheelSpinRef.current) rig.frSpin.rotation.x = frWheelSpinRef.current.rotation.x;
+    if (rig.rlSpin && rlWheelSpinRef.current) rig.rlSpin.rotation.x = rlWheelSpinRef.current.rotation.x;
+    if (rig.rrSpin && rrWheelSpinRef.current) rig.rrSpin.rotation.x = rrWheelSpinRef.current.rotation.x;
+
+    // Sync real suspension vertical offsets relative to wheel rest height
+    const baseWheelY = 0.34;
+    if (rig.flSusp && flSuspRef?.current) {
+      rig.flSusp.position.y = suspBaseY[0] + (flSuspRef.current.position.y - baseWheelY);
     }
-    for (const o of w.frPivot) {
-      if (w.useYUpSteer) o.rotation.y = frWheelPivotRef.current?.rotation.y ?? steerY;
-      else o.rotation.z = frWheelPivotRef.current?.rotation.y ?? steerY;
+    if (rig.frSusp && frSuspRef?.current) {
+      rig.frSusp.position.y = suspBaseY[1] + (frSuspRef.current.position.y - baseWheelY);
     }
-    for (const o of w.flSpin) o.rotation.x = spinX;
-    for (const o of w.frSpin) o.rotation.x = frWheelSpinRef.current?.rotation.x ?? spinX;
-    for (const o of w.rlSpin) o.rotation.x = rlWheelSpinRef.current?.rotation.x ?? spinX;
-    for (const o of w.rrSpin) o.rotation.x = rrWheelSpinRef.current?.rotation.x ?? spinX;
+    if (rig.rlSusp && rlSuspRef?.current) {
+      rig.rlSusp.position.y = suspBaseY[2] + (rlSuspRef.current.position.y - baseWheelY);
+    }
+    if (rig.rrSusp && rrSuspRef?.current) {
+      rig.rrSusp.position.y = suspBaseY[3] + (rrSuspRef.current.position.y - baseWheelY);
+    }
   });
 
   useEffect(() => {
-    for (const mat of wheelRefs.current.tailMats) {
+    for (const mat of rigRef.current.tailMats) {
       mat.emissiveIntensity = isBraking ? 3.0 : isDriven ? 1.1 : 0.3;
     }
   }, [isBraking, isDriven]);
 
   return (
     <group ref={tiltGroupRef} position={[0, -0.72, 0]}>
-      <group ref={flWheelPivotRef} visible={false}>
-        <group ref={flWheelSpinRef} />
+      <group ref={flSuspRef} position={[0, 0.34, 0]}>
+        <group ref={flWheelPivotRef} visible={false}>
+          <group ref={flWheelSpinRef} />
+        </group>
       </group>
-      <group ref={frWheelPivotRef} visible={false}>
-        <group ref={frWheelSpinRef} />
+      <group ref={frSuspRef} position={[0, 0.34, 0]}>
+        <group ref={frWheelPivotRef} visible={false}>
+          <group ref={frWheelSpinRef} />
+        </group>
       </group>
-      <group ref={rlWheelSpinRef} visible={false} />
-      <group ref={rrWheelSpinRef} visible={false} />
+      <group ref={rlSuspRef} position={[0, 0.34, 0]}>
+        <group ref={rlWheelSpinRef} visible={false} />
+      </group>
+      <group ref={rrSuspRef} position={[0, 0.34, 0]}>
+        <group ref={rrWheelSpinRef} visible={false} />
+      </group>
       <VehicleContactShadow width={2.4} length={4.8} />
       <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
     </group>

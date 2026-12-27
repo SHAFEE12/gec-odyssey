@@ -4,16 +4,25 @@ export type PlayerControlMode =
   | 'ON_FOOT'
   | 'ENTERING_VEHICLE'
   | 'DRIVING'
+  | 'PASSENGER'
   | 'EXITING_VEHICLE';
 
-export type VehicleCameraMode = 'chase' | 'far' | 'close';
+export type VehicleCameraMode =
+  | 'chase'
+  | 'close'
+  | 'far'
+  | 'bumper'
+  | 'cockpit'
+  | 'rider';
 
 export interface VehicleConfig {
   id: string;
   assetId: string;
   name: string;
   kind: VehicleKind;
-  maxSpeedMs: number; // m/s (18.5 m/s ≈ 66.6 km/h)
+  performanceTier: 'standard' | 'sport' | 'racing';
+  massKg: number;
+  maxSpeedMs: number; // 1 world unit = 1 meter; km/h = m/s * 3.6
   maxReverseMs: number;
   acceleration: number; // base peak acceleration m/s²
   reverseAcceleration: number;
@@ -30,6 +39,7 @@ export interface VehicleConfig {
   maxSteerRad: number; // max front wheel / fork angle
   steerTurnInRate: number; // lerp responsiveness on steer input
   steerReturnRate: number; // lerp responsiveness returning to center
+  lateralGrip: number; // lateral tire grip (higher = less drift/slide)
   maxLeanRad: number; // two-wheel lean limit
   maxBodyRollRad: number; // car lateral roll limit
   wheelRadius: number;
@@ -39,6 +49,8 @@ export interface VehicleConfig {
   suspensionDamping: number;
   halfExtents: [number, number, number]; // [hx, hy, hz]
   riderSeatOffset: [number, number, number];
+  cockpitOffset: [number, number, number];
+  bumperOffset: [number, number, number];
 }
 
 export interface ParkedVehicleSpec {
@@ -61,8 +73,10 @@ export interface VehicleTelemetry {
   condition: number;
   isBraking: boolean;
   isReversing: boolean;
+  isDrifting: boolean;
+  isDisabled: boolean;
   driveState: 'IDLE' | 'ACCEL' | 'COAST' | 'BRAKE' | 'REVERSE';
-  gear: number; // -1 = R, 0 = N, 1..5
+  gear: number; // -1 = R, 0 = N, 1..6
   rpmNorm: number; // 0..1
   surfaceLabel: string;
   isWet: boolean;

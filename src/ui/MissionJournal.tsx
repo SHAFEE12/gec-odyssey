@@ -10,6 +10,7 @@ import { useGameStore } from '../state/gameStore';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 import { COMPETITIVE_RACES, DIFFICULTY_PROFILES } from '../racing/raceTracks';
 import { useRaceStore } from '../racing/raceStore';
+import { computeClubRank, evaluateRaceUnlock } from '../racing/ringSociety';
 import { makeVersionedRecordKey, RaceDifficulty } from '../racing/raceTypes';
 
 export const MissionJournal: React.FC = () => {
@@ -24,6 +25,8 @@ export const MissionJournal: React.FC = () => {
   const unlockedAchievements = useProgressionStore((s) => s.unlockedAchievements);
   const raceBestMs = useProgressionStore((s) => s.raceBestMs);
   const versionedRaceRecords = useProgressionStore((s) => s.versionedRaceRecords);
+  const completedCompetitiveRaces = useProgressionStore((s) => s.completedCompetitiveRaces);
+  const competitiveRaceWins = useProgressionStore((s) => s.competitiveRaceWins);
   const activeRace = useProgressionStore((s) => s.activeRace);
   const startRace = useProgressionStore((s) => s.startRace);
   const cancelRace = useProgressionStore((s) => s.cancelRace);
@@ -49,6 +52,7 @@ export const MissionJournal: React.FC = () => {
     playerMode === 'DRIVING' &&
     activeKind !== null &&
     race.eligibleVehicleKinds.includes(activeKind);
+  const clubRank = computeClubRank(completedCompetitiveRaces, competitiveRaceWins);
 
   return (
     <div className="aaa-overlay" role="dialog" aria-modal="true" aria-label="Journal">
@@ -111,7 +115,9 @@ export const MissionJournal: React.FC = () => {
 
           {/* Racing & Achievements */}
           <div className="journal-col">
-            <div className="journal-section-label">Races</div>
+            <div className="journal-section-label">
+              The Ring Society &middot; {clubRank.title}
+            </div>
 
             {/* Ring Road Time Trial */}
             <div className="journal-item">
@@ -163,6 +169,7 @@ export const MissionJournal: React.FC = () => {
             </div>
 
             {COMPETITIVE_RACES.filter((cr) => cr.enabled).map((cr) => {
+              const unlock = evaluateRaceUnlock(cr, completedCompetitiveRaces);
               const recKey = makeVersionedRecordKey({
                 raceId: cr.id,
                 trackVersion: cr.trackVersion,
@@ -172,7 +179,7 @@ export const MissionJournal: React.FC = () => {
                 difficulty: selectedDifficulty,
               });
               const rec = versionedRaceRecords[recKey];
-              const isEligible = playerMode === 'DRIVING' && activeKind === cr.vehicleKind;
+              const isEligible = unlock.unlocked && playerMode === 'DRIVING' && activeKind === cr.vehicleKind;
               const isCompActive =
                 compRaceState === 'PREPARING' ||
                 compRaceState === 'COUNTDOWN' ||
@@ -187,9 +194,11 @@ export const MissionJournal: React.FC = () => {
                     </span>
                   </div>
                   <p className="journal-item-copy">
-                    {cr.lapCount} laps &middot; {cr.opponentCount} opponents &middot;{' '}
-                    {DIFFICULTY_PROFILES[selectedDifficulty].label}
+                    {cr.locationName} &middot; {cr.isPointToPoint ? 'Point-to-Point' : `${cr.lapCount} lap${cr.lapCount > 1 ? 's' : ''}`} &middot; {cr.opponentCount} opponents
                   </p>
+                  {!unlock.unlocked && (
+                    <div className="journal-next-step">{unlock.reason}</div>
+                  )}
                   <div style={{ marginTop: 4 }}>
                     {isCompActive ? (
                       <button className="aaa-choice" onClick={() => cancelCompRace('Cancelled by player.')}>
@@ -205,7 +214,11 @@ export const MissionJournal: React.FC = () => {
                           setJournalOpen(false);
                         }}
                       >
-                        {isEligible ? 'Start race' : `Mount ${cr.vehicleKind}`}
+                        {!unlock.unlocked
+                          ? 'Locked'
+                          : playerMode === 'DRIVING' && activeKind === cr.vehicleKind
+                            ? 'Start race'
+                            : 'Mount motorcycle or visit Hub [E]'}
                       </button>
                     )}
                   </div>

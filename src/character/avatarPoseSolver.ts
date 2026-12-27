@@ -216,9 +216,19 @@ export function applyCharacterPoseToBoneRig(
     'XYZ'
   );
 
-  // Legs: slight outward splay when seated/riding straddled vehicles so knees clear fuel tank/frame
-  const leftStraddle = p.leftLegX < -0.42 ? Math.min(0.22, (-0.42 - p.leftLegX) * 0.55) : 0;
-  const rightStraddle = p.rightLegX < -0.42 ? Math.min(0.22, (-0.42 - p.rightLegX) * 0.55) : 0;
+  // Legs: gentle outward splay when seated/riding straddled vehicles (explicit override prevents pedal wobble)
+  const leftStraddle =
+    p.legStraddle !== undefined
+      ? p.legStraddle
+      : p.leftLegX < -0.42
+        ? Math.min(0.22, (-0.42 - p.leftLegX) * 0.55)
+        : 0;
+  const rightStraddle =
+    p.legStraddle !== undefined
+      ? p.legStraddle
+      : p.rightLegX < -0.42
+        ? Math.min(0.22, (-0.42 - p.rightLegX) * 0.55)
+        : 0;
   const leftHipZ = 0.02 + leftStraddle;
   const rightHipZ = -0.02 - rightStraddle;
 

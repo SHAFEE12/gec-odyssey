@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useGameStore } from '../state/gameStore';
 import { useCharacterStore } from '../character/characterStore';
 import { useProgressionStore } from '../missions/progressionStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { SettingsModal } from './SettingsModal';
 
 export const PauseMenu: React.FC = () => {
@@ -11,22 +13,27 @@ export const PauseMenu: React.FC = () => {
   const openCustomizer = useCharacterStore((s) => s.openCustomizer);
   const setJournalOpen = useProgressionStore((s) => s.setJournalOpen);
   const returnToMenu = useGameStore((s) => s.returnToMenu);
+  const mpMode = useMultiplayerStore((s) => s.mode);
+  const setMpModalOpen = useMultiplayerStore((s) => s.setModalOpen);
+  const mpModalOpen = useMultiplayerStore((s) => s.modalOpen);
 
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const actions = [
     { id: 'resume', label: 'Resume' },
+    ...(mpMode === 'multiplayer' ? [{ id: 'session', label: 'Session & Invite' }] : []),
     { id: 'map', label: 'Campus map' },
     { id: 'journal', label: 'Journal' },
     { id: 'character', label: 'Character' },
     { id: 'settings', label: 'Settings' },
     { id: 'respawn', label: 'Return to gate' },
-    { id: 'menu', label: 'Main menu' },
+    { id: 'menu', label: mpMode === 'multiplayer' ? 'Leave session' : 'Main menu' },
   ];
 
   const triggerAction = (id: string) => {
     if (id === 'resume') resumeGame();
+    else if (id === 'session') setMpModalOpen(true);
     else if (id === 'map') {
       resumeGame();
       setMapOpen(true);
@@ -38,11 +45,17 @@ export const PauseMenu: React.FC = () => {
     else if (id === 'respawn') {
       triggerRespawn();
       resumeGame();
-    } else if (id === 'menu') returnToMenu();
+    } else if (id === 'menu') {
+      if (mpMode === 'multiplayer') {
+        multiplayerManager.leaveRoom(true);
+      } else {
+        returnToMenu();
+      }
+    }
   };
 
   useEffect(() => {
-    if (settingsOpen) return;
+    if (settingsOpen || mpModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();

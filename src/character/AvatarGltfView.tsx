@@ -45,7 +45,8 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
     cloned.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
-        m.castShadow = true;
+        // Only body & outer clothing cast shadow (avoids shadow passes on tiny eyes/teeth/lashes)
+        m.castShadow = m.name === 'Body_Mesh' || m.name === 'avaturn_look_0';
         m.receiveShadow = true;
         m.frustumCulled = false;
       }

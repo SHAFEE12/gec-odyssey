@@ -5,6 +5,7 @@ import { useGameStore } from '../state/gameStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { useProgressionStore } from '../missions/progressionStore';
 import { useRaceStore } from '../racing/raceStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import {
   BENCHMARK_SCENARIOS,
   BenchmarkFrameSample,
@@ -49,6 +50,28 @@ export const DevDebugOverlay: React.FC = () => {
   const matchState = useBadmintonStore((s) => s.matchState);
   const compRaceState = useRaceStore((s) => s.raceState);
   const compParticipants = useRaceStore((s) => s.participants);
+  const mpMode = useMultiplayerStore((s) => s.mode);
+  const mpStatus = useMultiplayerStore((s) => s.connectionStatus);
+  const mpRoomId = useMultiplayerStore((s) => s.roomId);
+  const mpInviteCode = useMultiplayerStore((s) => s.inviteCode);
+  const mpParticipants = useMultiplayerStore((s) => s.participants);
+  const mpPing = useMultiplayerStore((s) => s.pingMs);
+  const mpSnapshotHz = useMultiplayerStore((s) => s.snapshotHz);
+  const mpInMsg = useMultiplayerStore((s) => s.inMsgPerSec);
+  const mpOutMsg = useMultiplayerStore((s) => s.outMsgPerSec);
+  const mpRxKbps = useMultiplayerStore((s) => s.approxRxKbps);
+  const mpTxKbps = useMultiplayerStore((s) => s.approxTxKbps);
+  const mpServerTickMs = useMultiplayerStore((s) => s.serverAvgTickMs);
+  const mpServerNpcSimMs = useMultiplayerStore((s) => s.serverNpcSimMs);
+  const mpBufferSize = useMultiplayerStore((s) => s.interpBufferSize);
+  const mpNpcBufferSize = useMultiplayerStore((s) => s.npcBufferSize);
+  const mpRemoteDiags = useMultiplayerStore((s) => s.remoteDiagnostics);
+  const mpVoiceEnabled = useMultiplayerStore((s) => s.voiceEnabled);
+  const mpVoiceChannel = useMultiplayerStore((s) => s.voiceChannel);
+  const mpMicMuted = useMultiplayerStore((s) => s.micMuted);
+  const mpPeerVoiceStates = useMultiplayerStore((s) => s.peerVoiceStates);
+  const mpVoiceAudioNodeCount = useMultiplayerStore((s) => s.voiceAudioNodeCount);
+  const mpChatMsgPerSec = useMultiplayerStore((s) => s.chatMsgPerSec);
 
   const [scenarioId, setScenarioId] = useState<string>(BENCHMARK_SCENARIOS[0].id);
   const [benchActive, setBenchActive] = useState(false);
@@ -254,6 +277,48 @@ export const DevDebugOverlay: React.FC = () => {
         <b>
           {perf.avgFps} FPS • {perf.drawCalls} DC • {Math.round(perf.triangles / 1000)}k Δ
         </b>
+      </div>
+
+      <div className="dev-debug-section">
+        <label>Multiplayer Diagnostics ({mpMode})</label>
+        {mpMode === 'multiplayer' ? (
+          <div style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
+            <div>
+              Status: <b>{mpStatus}</b> • Room: <b>{mpInviteCode ?? mpRoomId}</b> ({mpParticipants.length}/4)
+            </div>
+            <div>
+              Ping: <b>{mpPing} ms</b> • Snapshots: <b>{mpSnapshotHz} Hz</b> • Buf: <b>{mpBufferSize}</b> (NPC: {mpNpcBufferSize})
+            </div>
+            <div>
+              Packets: <b>{mpInMsg}/s in</b> • <b>{mpOutMsg}/s out</b> ({mpRxKbps}↓ / {mpTxKbps}↑ kbps)
+            </div>
+            <div>
+              Server Tick: <b>{mpServerTickMs} ms</b> • NPC Sim: <b>{mpServerNpcSimMs} ms</b>
+            </div>
+            {mpRemoteDiags.map((r) => (
+              <div key={r.playerId}>
+                Remote <b>{r.displayName}</b> [{r.pos.join(', ')}] • {r.animState} • buf:{r.bufferSize}
+                {r.isPaused ? ' (paused)' : ''}
+              </div>
+            ))}
+            <div style={{ marginTop: 4, borderTop: '1px solid rgba(148,163,184,0.2)', paddingTop: 4 }}>
+              Voice: <b>{mpVoiceEnabled ? 'ACTIVE' : 'OFF'}</b> • Ch: <b>{mpVoiceChannel}</b> • Mic:{' '}
+              <b>{mpMicMuted ? 'muted' : 'ready'}</b> • Nodes: <b>{mpVoiceAudioNodeCount}</b> • Chat:{' '}
+              <b>{mpChatMsgPerSec}/s</b>
+            </div>
+            {Object.values(mpPeerVoiceStates).map((vp) => {
+              const name = mpParticipants.find((p) => p.playerId === vp.playerId)?.displayName ?? vp.playerId;
+              return (
+                <div key={vp.playerId}>
+                  Peer <b>{name}</b> • {vp.connectionState} • ICE:{vp.iceType} • RTT:{vp.rttMs}ms •
+                  Loss:{vp.packetLossPct}% • {vp.bitrateKbps}kbps • {vp.audible ? 'audible' : 'silent'}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div style={{ fontSize: 10, color: '#94a3b8' }}>Solo session (no socket connected)</div>
+        )}
       </div>
 
       <div className="dev-debug-section">

@@ -57,8 +57,26 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
   {
     id: 'ach_racer',
     title: 'Ring Road Rider',
-    description: 'Complete the Ring Road Motorcycle Time Trial.',
+    description: 'Complete a Ring Road motorcycle race.',
     xpBonus: 60,
+  },
+  {
+    id: 'ach_gate_runner',
+    title: 'Beyond the Gate',
+    description: 'Complete The Gate Run countryside circuit.',
+    xpBonus: 80,
+  },
+  {
+    id: 'ach_midnight_rider',
+    title: 'Midnight Odyssey',
+    description: 'Complete the Midnight Odyssey nighttime circuit.',
+    xpBonus: 110,
+  },
+  {
+    id: 'ach_odyssey_champion',
+    title: 'Odyssey Champion',
+    description: 'Complete the Odyssey Grand Prix from campus to countryside and back.',
+    xpBonus: 180,
   },
   {
     id: 'ach_sport_first_match',
@@ -152,6 +170,53 @@ export const MISSIONS: MissionDefinition[] = [
       targetIds: [lm.id],
       marker: [lm.x, lm.z],
     })),
+  },
+  {
+    id: 'mission_ring_society',
+    title: 'The Ring Society',
+    description:
+      'Step outside the Main Gate, earn recognition with GEC Sheikhpura’s underground riders, and qualify for the Odyssey Grand Prix.',
+    kind: 'story',
+    xpReward: 350,
+    sequential: true,
+    achievementId: 'ach_odyssey_champion',
+    objectives: [
+      {
+        id: 'obj_rs_hub',
+        label: 'Visit the Gate Racing Hub outside the Main Gate',
+        eventType: 'INTERACTED',
+        targetIds: ['racing_hub_gate'],
+        marker: [15.5, 126],
+      },
+      {
+        id: 'obj_rs_gate_run',
+        label: 'Complete The Gate Run or Campus Championship',
+        eventType: 'RACE_COMPLETED',
+        targetIds: ['race_gate_run', 'race_ring_road_moto_gp'],
+        marker: [15.5, 126],
+      },
+      {
+        id: 'obj_rs_highway',
+        label: 'Finish the Highway Sprint (Kisan Dhaba → East Outpost)',
+        eventType: 'RACE_COMPLETED',
+        targetIds: ['race_highway_sprint'],
+        marker: [-245, 132],
+      },
+      {
+        id: 'obj_rs_midnight',
+        label: 'Conquer the Midnight Odyssey at North Ridge Chowk',
+        eventType: 'RACE_COMPLETED',
+        targetIds: ['race_midnight_odyssey'],
+        marker: [0, -182],
+      },
+      {
+        id: 'obj_rs_odyssey_gp',
+        label: 'Complete the Odyssey Grand Prix',
+        eventType: 'RACE_COMPLETED',
+        targetIds: ['race_odyssey_gp'],
+        marker: [15.5, 126],
+      },
+    ],
   },
 ];
 

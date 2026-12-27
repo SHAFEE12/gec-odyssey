@@ -18,7 +18,10 @@ export const DEV_SPAWN_LOCATIONS: DevSpawnLocation[] = [
   { id: 'canteen', label: 'Campus Canteen', position: [53.5, 1.5, 28.0] },
   { id: 'hostel', label: 'Boys Hostel Room G-101', position: [54.5, 1.5, -16.0] },
   { id: 'badminton', label: 'Badminton Court Entrance', position: [COURT.centerX, 1.5, 31.2] },
-  { id: 'race_start', label: 'Race Start Point', position: [CAMPUS_RACES[0].startPos[0], 1.5, CAMPUS_RACES[0].startPos[2] - 4] },
+  { id: 'race_start', label: 'Campus Race Start Point', position: [CAMPUS_RACES[0].startPos[0], 1.5, CAMPUS_RACES[0].startPos[2] - 4] },
+  { id: 'gate_hub', label: 'Gate Racing Hub (Outside Gate)', position: [15.5, 1.5, 122] },
+  { id: 'dhaba_hub', label: 'Kisan Dhaba Hub (West Highway)', position: [-245, 1.5, 130] },
+  { id: 'ridge_hub', label: 'North Ridge Chowk (Midnight Hub)', position: [0, 1.5, -180] },
 ];
 
 export const devPendingReposition: { pos: [number, number, number] | null } = {

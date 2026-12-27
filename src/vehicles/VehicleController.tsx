@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { CuboidCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
+import { CollisionEnterPayload, CuboidCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { inputManager } from '../input/inputManager';
 import { audioManager } from '../audio/audioManager';
@@ -23,11 +23,18 @@ import {
 import { SAFE_EXIT_MAX_SPEED_MS, VEHICLE_CONFIGS } from './vehicleRegistry';
 import { createEffectiveSurface, resolveCampusSurfaceInto } from './surfacePhysics';
 import {
+  computeWorldVelocityXZ,
   createVehicleDynamicState,
+  msToKmh,
   sanitizeFinite,
   stepVehicleDynamics,
 } from './vehicleDynamics';
+import { CollisionTargetKind, evaluateVehicleCollision } from './collisionSystem';
+import { emitTireMark, emitVehicleParticles } from './VehicleEffects';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { evaluatePondVehicleState } from '../world/pondPhysics';
+import { multiplayerManager } from '../multiplayer/multiplayerManager';
+import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { ParkedVehicleSpec } from './vehicleTypes';
 
 interface VehicleControllerProps {
@@ -85,10 +92,12 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const { rapier, world } = useRapier();
 
   const phase = useGameStore((s) => s.phase);
+  const period = useGameStore((s) => s.clockDisplay.period);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
   const isMapOpen = useGameStore((s) => s.isMapOpen);
   const activeVehicleId = useGameStore((s) => s.activeVehicleId);
+  const vehicleCameraMode = useGameStore((s) => s.vehicleCameraMode);
   const vehicleResetSignal = useGameStore((s) => s.vehicleResetSignal);
   const updateVehicleTelemetry = useGameStore((s) => s.updateVehicleTelemetry);
   const exitVehicle = useGameStore((s) => s.exitVehicle);
@@ -96,12 +105,31 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
 
   const isDriven = activeVehicleId === spec.instanceId;
   const isTwoWheel = config.kind === 'motorcycle' || config.kind === 'bicycle';
+  const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
+
+  // Nearby-entity lazy GLB loading with hysteresis (prevents eager GPU OOM on distant vehicles)
+  const [withinGlbLoadRadius, setWithinGlbLoadRadius] = useState(() => {
+    const dx = spec.spawnPos[0] - livePlayerTransform.x;
+    const dz = spec.spawnPos[2] - livePlayerTransform.z;
+    const enterR = lowMemoryMode ? 36 : 62;
+    return dx * dx + dz * dz <= enterR * enterR;
+  });
+  const glbCheckTimerRef = useRef(0);
 
   // Zero-allocation pre-allocated simulation state & scratch objects
   const dynStateRef = useRef(createVehicleDynamicState(spec.spawnYaw));
   const surfaceScratchRef = useRef(createEffectiveSurface());
   const prevSpeedRef = useRef(0);
   const telemetryTimerRef = useRef(0);
+  const skidTimerRef = useRef(0);
+  const lastPondToastAtRef = useRef(0);
+  const lastImpactAtRef = useRef(0);
+  const lastContactTargetRef = useRef<{
+    kind: CollisionTargetKind;
+    timeMs: number;
+    otherSpeedMs: number;
+    lateralSign: number;
+  }>({ kind: 'concrete', timeMs: 0, otherSpeedMs: 0, lateralSign: 1 });
   const wheelSuspYRef = useRef([0, 0, 0, 0]);
   const groundPitchRef = useRef(0);
   const groundRollRef = useRef(0);
@@ -110,6 +138,11 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const yAxis = useRef(new THREE.Vector3(0, 1, 0));
   const exitRayRef = useRef(new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }));
   const suspRayRef = useRef(new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }));
+  const headlightTarget = useRef((() => {
+    const obj = new THREE.Object3D();
+    obj.position.set(0, -0.35, 16);
+    return obj;
+  })());
 
   useEffect(() => {
     liveVehiclePositions[spec.instanceId] = {
@@ -127,11 +160,14 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const resetDynamicState = (yaw: number) => {
     const s = dynStateRef.current;
     s.speed = 0;
+    s.lateralSpeed = 0;
+    s.slipAngleRad = 0;
     s.yaw = yaw;
     s.steerAngle = 0;
     s.leanAngle = 0;
     s.pitchAngle = 0;
     s.bodyRollAngle = 0;
+    s.weightTransfer = 0;
     s.engineRpmNorm = 0;
     s.throttleLoad = 0;
     s.currentGear = 0;
@@ -139,6 +175,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     s.isBraking = false;
     s.isReversing = false;
     s.isPedaling = false;
+    s.isDrifting = false;
+    s.condition = 100;
+    s.instabilityTimer = 0;
+    s.disabledTimer = 0;
     prevSpeedRef.current = 0;
     groundPitchRef.current = 0;
     groundRollRef.current = 0;
@@ -153,9 +193,29 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     if (!isDriven) return;
 
     const handleDismountAttempt = (e: KeyboardEvent) => {
-      if (e.code !== 'KeyE' || e.repeat) return;
+      if (e.repeat) return;
       const state = useGameStore.getState();
       if (state.phase !== 'playing' || state.isMapOpen || state.activeVehicleId !== spec.instanceId) {
+        return;
+      }
+      const isMp = useMultiplayerStore.getState().mode === 'multiplayer';
+      if (e.code === 'KeyH') {
+        if (config.kind === 'bicycle') audioManager.playBell();
+        else audioManager.playHorn();
+        if (isMp) multiplayerManager.sendVehicleHorn(spec.instanceId);
+        return;
+      }
+      if (e.code !== 'KeyE') return;
+      // Pressing E at a Racing Hub opens Race Selection instead of dismounting
+      if (useRaceStore.getState().isSelectionOpen || state.activeInteractable?.actionType === 'race_hub') {
+        return;
+      }
+      // Prevent accidental mid-race dismounting
+      if (liveRaceRuntime.active) {
+        showInteractionToast(
+          'Race In Progress',
+          'Use Abandon race on screen or press R to return to free roam.'
+        );
         return;
       }
       if (Math.abs(dynStateRef.current.speed) > SAFE_EXIT_MAX_SPEED_MS) {
@@ -165,10 +225,9 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         );
         return;
       }
-      // Dismounting during an active competitive race cancels it per Phase 11D rules
-      if (liveRaceRuntime.active) {
-        useRaceStore.getState().cancelRace('Dismounted during the competitive race.');
-        showInteractionToast('Race Cancelled', 'Dismounting cancels an active competitive race.');
+      if (isMp) {
+        multiplayerManager.sendVehicleDismountRequest();
+        return;
       }
 
       const rb = rbRef.current;
@@ -217,11 +276,14 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       audioManager.updateVehicleAudio({
         active: false,
         kind: config.kind,
+        performanceTier: config.performanceTier,
+        gear: 0,
         speedMs: 0,
         rpmNorm: 0,
         throttleLoad: 0,
         isBraking: false,
         isPedaling: false,
+        isDrifting: false,
         surfaceNoiseGain: 0,
         surfaceNoiseFreqHz: 420,
         isWet: false,
@@ -234,11 +296,30 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     return () => window.removeEventListener('keydown', handleDismountAttempt);
   }, [isDriven, spec.instanceId, config.name, config.kind, exitVehicle, showInteractionToast, world]);
 
+  // Sync initial multiplayer position when taking driver seat
+  useEffect(() => {
+    if (!isDriven) return;
+    if (useMultiplayerStore.getState().mode !== 'multiplayer') return;
+    const rb = rbRef.current;
+    const latest = liveMultiplayerRuntime.vehicleSyncBuffer.getLatestState(spec.instanceId);
+    if (rb && latest) {
+      rb.setTranslation({ x: latest.pos[0], y: latest.pos[1], z: latest.pos[2] }, true);
+      rb.setLinvel({ x: latest.vel[0], y: latest.vel[1], z: latest.vel[2] }, true);
+      resetDynamicState(latest.yaw);
+      dynStateRef.current.speed = latest.speedMs;
+      quatScratch.current.setFromAxisAngle(yAxis.current, latest.yaw);
+      rb.setRotation(quatScratch.current, true);
+    }
+  }, [isDriven, spec.instanceId]);
+
   // Safe vehicle reset (`R` while driving)
   useEffect(() => {
     if (!isDriven || vehicleResetSignal === 0) return;
     const rb = rbRef.current;
     if (!rb) return;
+    if (useMultiplayerStore.getState().mode === 'multiplayer') {
+      multiplayerManager.sendVehicleResetRequest(spec.instanceId);
+    }
     rb.setTranslation(
       { x: spec.spawnPos[0], y: spec.spawnPos[1] + 0.35, z: spec.spawnPos[2] },
       true
@@ -250,6 +331,209 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     showInteractionToast('Vehicle Reset', `${config.name} returned to its parking spot.`);
   }, [vehicleResetSignal, isDriven, spec, config.name, showInteractionToast]);
 
+  const applyVehicleImpact = (
+    rb: RapierRigidBody,
+    pos: { x: number; y: number; z: number },
+    impactSpeedMs: number,
+    targetKind: CollisionTargetKind,
+    surfaceId: ReturnType<typeof createEffectiveSurface>['id'],
+    lateralSign: number
+  ) => {
+    const nowMs = performance.now();
+    if (nowMs - lastImpactAtRef.current < 190) return;
+    const dyn = dynStateRef.current;
+    const outcome = evaluateVehicleCollision({
+      impactSpeedMs,
+      vehicleKind: config.kind,
+      massKg: config.massKg,
+      targetKind,
+      surfaceId,
+      lateralSign,
+    });
+    if (outcome.severity === 'none') return;
+    lastImpactAtRef.current = nowMs;
+
+    const fwdX = Math.sin(dyn.yaw);
+    const fwdZ = Math.cos(dyn.yaw);
+    dyn.speed =
+      dyn.speed * outcome.speedRetention -
+      Math.sign(dyn.speed || 1) * outcome.reboundSpeedMs * 0.25;
+    dyn.lateralSpeed = THREE.MathUtils.clamp(
+      dyn.lateralSpeed + outcome.spinLateralImpulse,
+      -12,
+      12
+    );
+    dyn.condition = Math.max(0, dyn.condition - outcome.damagePoints);
+    dyn.instabilityTimer = Math.max(dyn.instabilityTimer, outcome.instabilitySec);
+    if (outcome.disableSec > 0) {
+      dyn.disabledTimer = Math.max(dyn.disabledTimer, outcome.disableSec);
+    }
+
+    liveVehicleTransform.cameraShake = Math.min(
+      1,
+      Math.max(liveVehicleTransform.cameraShake, outcome.shakeIntensity)
+    );
+
+    audioManager.playCollisionSeverity(
+      outcome.severity,
+      targetKind === 'vehicle' || targetKind === 'metal'
+    );
+
+    if (outcome.particleCount > 0) {
+      emitVehicleParticles({
+        x: pos.x + fwdX * config.halfExtents[2] * 0.85,
+        y: pos.y + 0.25,
+        z: pos.z + fwdZ * config.halfExtents[2] * 0.85,
+        kind: outcome.particleKind,
+        count: outcome.particleCount,
+        dirX: -fwdX,
+        dirZ: -fwdZ,
+      });
+    }
+
+    if (outcome.riderFall && isTwoWheel) {
+      if (liveRaceRuntime.active || useMultiplayerStore.getState().mode === 'multiplayer') {
+        // Keep server/client seat ownership synchronized on heavy crashes; brief stall + recovery
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        dyn.speed = 0;
+        dyn.lateralSpeed = 0;
+        dyn.disabledTimer = Math.max(dyn.disabledTimer, 1.3);
+        showInteractionToast(
+          'Heavy Crash',
+          'Lost balance on impact — recovering control (press R to reset)...'
+        );
+      } else {
+        // Non-graphic rider separation on severe 2-wheel crash in solo free roam with wall-safe exit
+        const rightX = Math.cos(dyn.yaw);
+        const rightZ = -Math.sin(dyn.yaw);
+        const fwdX = Math.sin(dyn.yaw);
+        const fwdZ = Math.cos(dyn.yaw);
+        const side = lateralSign >= 0 ? 1 : -1;
+        const exitDist = 1.6;
+        const candidates: [number, number][] = [
+          [rightX * side, rightZ * side],
+          [-rightX * side, -rightZ * side],
+          [-fwdX, -fwdZ],
+          [fwdX, fwdZ],
+        ];
+        let exitX = pos.x + rightX * side * exitDist;
+        let exitZ = pos.z + rightZ * side * exitDist;
+        const ray = exitRayRef.current;
+        ray.origin.x = pos.x;
+        ray.origin.y = pos.y + 0.6;
+        ray.origin.z = pos.z;
+        for (const [dx, dz] of candidates) {
+          ray.dir.x = dx;
+          ray.dir.y = 0;
+          ray.dir.z = dz;
+          if (!world.castRay(ray, exitDist + 0.45, true, undefined, undefined, undefined, rb)) {
+            exitX = pos.x + dx * exitDist;
+            exitZ = pos.z + dz * exitDist;
+            break;
+          }
+        }
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        const fallYaw = dyn.yaw;
+        resetDynamicState(fallYaw);
+        liveVehicleTransform.active = false;
+        liveVehicleTransform.id = null;
+        liveVehicleTransform.speedMs = 0;
+        liveVehicleTransform.isBraking = false;
+        audioManager.updateVehicleAudio({
+          active: false,
+          kind: config.kind,
+          performanceTier: config.performanceTier,
+          gear: 0,
+          speedMs: 0,
+          rpmNorm: 0,
+          throttleLoad: 0,
+          isBraking: false,
+          isPedaling: false,
+          isDrifting: false,
+          surfaceNoiseGain: 0,
+          surfaceNoiseFreqHz: 420,
+          isWet: false,
+        });
+        exitVehicle([exitX, Math.max(pos.y + 0.85, 1.4), exitZ]);
+        showInteractionToast(
+          'Heavy Fall',
+          `Thrown clear of ${config.name}. Walk back and press E to remount.`
+        );
+      }
+    } else if (outcome.severity === 'severe') {
+      showInteractionToast(
+        'Severe Impact',
+        dyn.disabledTimer > 0
+          ? `${config.name} stalled briefly — press R to reset if stuck.`
+          : 'Heavy impact damaged handling — press R to reset.'
+      );
+    }
+  };
+
+  const handleCollisionEnter = (payload: CollisionEnterPayload) => {
+    if (!isDriven || phase !== 'playing') return;
+    const otherRb = payload.other.rigidBody;
+    const objName = String(
+      payload.other.rigidBodyObject?.name || payload.other.colliderObject?.name || ''
+    ).toLowerCase();
+
+    let targetKind: CollisionTargetKind = 'concrete';
+    let otherSpeedMs = 0;
+    if (otherRb) {
+      const ov = otherRb.linvel();
+      otherSpeedMs = Math.hypot(ov.x, ov.z);
+    }
+    if (
+      objName.includes('traffic') ||
+      objName.includes('vehicle') ||
+      objName.includes('racer') ||
+      otherSpeedMs > 0.8
+    ) {
+      targetKind = 'vehicle';
+    } else if (
+      objName.includes('gate') ||
+      objName.includes('pole') ||
+      objName.includes('rail') ||
+      objName.includes('barrier') ||
+      objName.includes('lamp') ||
+      objName.includes('fence')
+    ) {
+      targetKind = 'metal';
+    }
+
+    const pos = rbRef.current?.translation();
+    const dyn = dynStateRef.current;
+    let lateralSign = 1;
+    if (pos && payload.other.rigidBodyObject) {
+      const op = payload.other.rigidBodyObject.position;
+      const rightX = Math.cos(dyn.yaw);
+      const rightZ = -Math.sin(dyn.yaw);
+      lateralSign = (op.x - pos.x) * rightX + (op.z - pos.z) * rightZ >= 0 ? 1 : -1;
+    }
+
+    lastContactTargetRef.current = {
+      kind: targetKind,
+      timeMs: performance.now(),
+      otherSpeedMs,
+      lateralSign,
+    };
+
+    // Direct contact against moving vehicles or traffic may push back without large ego drop
+    if (pos && targetKind === 'vehicle' && rbRef.current) {
+      const relSpeed = Math.abs(dyn.speed) + otherSpeedMs;
+      if (relSpeed > 4.0) {
+        applyVehicleImpact(
+          rbRef.current,
+          pos,
+          relSpeed,
+          'vehicle',
+          surfaceScratchRef.current.id,
+          lateralSign
+        );
+      }
+    }
+  };
+
   useFrame((_, delta) => {
     const rb = rbRef.current;
     if (!rb) return;
@@ -258,7 +542,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     const vel = rb.linvel();
     const dyn = dynStateRef.current;
 
-    // Sanity recovery for NaN, Infinity, or falling below playable terrain
+    // Sanity recovery for NaN, Infinity, falling below terrain, or physics launch > 10m
     if (
       !Number.isFinite(pos.x) ||
       !Number.isFinite(pos.y) ||
@@ -266,7 +550,8 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       !Number.isFinite(vel.x) ||
       !Number.isFinite(vel.y) ||
       !Number.isFinite(vel.z) ||
-      pos.y < -2
+      pos.y < -2 ||
+      pos.y > 10
     ) {
       rb.setTranslation(
         { x: spec.spawnPos[0], y: spec.spawnPos[1] + 0.35, z: spec.spawnPos[2] },
@@ -291,20 +576,34 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         audioManager.updateVehicleAudio({
           active: false,
           kind: config.kind,
+          performanceTier: config.performanceTier,
+          gear: 0,
           speedMs: 0,
           rpmNorm: 0,
           throttleLoad: 0,
           isBraking: false,
           isPedaling: false,
+          isDrifting: false,
           surfaceNoiseGain: 0,
           surfaceNoiseFreqHz: 420,
           isWet: false,
         });
       }
-      // Distance-based visual culling (> 65m) without altering vehicle quality when visible
+      // Distance-based visual culling & hysteresis lazy GLB unloading
+      const dist = Math.hypot(livePlayerTransform.x - pos.x, livePlayerTransform.z - pos.z);
       if (visualGroupRef.current) {
-        const dist = Math.hypot(livePlayerTransform.x - pos.x, livePlayerTransform.z - pos.z);
-        visualGroupRef.current.visible = dist < 65;
+        visualGroupRef.current.visible = dist < (lowMemoryMode ? 34 : 50);
+      }
+      glbCheckTimerRef.current += dt;
+      if (glbCheckTimerRef.current >= 0.5) {
+        glbCheckTimerRef.current = 0;
+        const enterR = lowMemoryMode ? 36 : 62;
+        const exitR = lowMemoryMode ? 48 : 78;
+        if (!withinGlbLoadRadius && dist <= enterR) {
+          setWithinGlbLoadRadius(true);
+        } else if (withinGlbLoadRadius && dist > exitR) {
+          setWithinGlbLoadRadius(false);
+        }
       }
       // Settle tilt gently once parked; zero raycasts for parked vehicles
       if (tiltGroupRef.current) {
@@ -354,21 +653,38 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
 
     const actualFwdSpeed = sanitizeFinite(vel.x * fwdX + vel.z * fwdZ, 0);
 
-    // Detect sudden collision impact from physics velocity drop
+    // O(1) surface + weather lookup (zero allocations)
+    const weather = useGameStore.getState().weatherMode;
+    const surf = resolveCampusSurfaceInto(pos.x, pos.z, weather, surfaceScratchRef.current);
+
+    // Detect collision impact from sudden physics velocity drop (coupled with contact surface metadata)
     const speedDrop = Math.abs(prevSpeedRef.current - actualFwdSpeed);
-    if (speedDrop > 4.2 && Math.abs(prevSpeedRef.current) > 4.5) {
-      audioManager.playVehicleCollision(Math.min(1, speedDrop / 14));
-      dyn.speed = actualFwdSpeed;
+    if (speedDrop > 3.2 && Math.abs(prevSpeedRef.current) > 3.8) {
+      const contact = lastContactTargetRef.current;
+      const isFreshContact = performance.now() - contact.timeMs < 240;
+      const targetKind: CollisionTargetKind = isFreshContact
+        ? contact.kind
+        : surf.id === 'grass' || surf.id === 'soil'
+          ? 'soil'
+          : 'concrete';
+      const totalImpactSpeed = speedDrop + (isFreshContact ? contact.otherSpeedMs * 0.5 : 0);
+      applyVehicleImpact(
+        rb,
+        pos,
+        totalImpactSpeed,
+        targetKind,
+        surf.id,
+        isFreshContact ? contact.lateralSign : Math.sign(dyn.steerAngle || 1)
+      );
+      if (lastImpactAtRef.current === 0) {
+        dyn.speed = actualFwdSpeed;
+      }
     } else if (Math.abs(dyn.speed) > 1.5 && Math.abs(actualFwdSpeed) < 0.4) {
       dyn.speed = actualFwdSpeed;
     }
     prevSpeedRef.current = actualFwdSpeed;
 
-    // O(1) surface + weather lookup (zero allocations)
-    const weather = useGameStore.getState().weatherMode;
-    const surf = resolveCampusSurfaceInto(pos.x, pos.z, weather, surfaceScratchRef.current);
-
-    // Pure semi-realistic arcade dynamics step
+    // Pure modular vehicle dynamics step (disabled/crashing state cuts drive power automatically)
     const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
     stepVehicleDynamics(config, dyn, {
       forward: input.forward,
@@ -377,18 +693,106 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       steerInput,
       dt,
       surface: surf,
+      slipstream: liveRaceRuntime.active ? liveRaceRuntime.playerSlipstream : 0,
     });
 
-    // Rate-limited brake screech / loose-surface skid SFX
-    if (input.jump && config.kind !== 'bicycle' && Math.abs(actualFwdSpeed) > 5.5) {
-      const isPaved = surf.id === 'asphalt' || surf.id === 'concrete';
-      audioManager.playBrakeScreech(isPaved);
+    // Rate-limited brake screech / loose-surface skid SFX + tire marks & smoke
+    const isPaved = surf.id === 'asphalt' || surf.id === 'concrete';
+    const isSliding =
+      (dyn.isDrifting || (input.jump && Math.abs(actualFwdSpeed) > 6.5)) &&
+      config.kind !== 'bicycle';
+    if (isSliding) {
+      if (input.jump && Math.abs(actualFwdSpeed) > 5.5) {
+        audioManager.playBrakeScreech(isPaved);
+      }
+      skidTimerRef.current += dt;
+      if (skidTimerRef.current >= 0.055) {
+        skidTimerRef.current = 0;
+        if (isPaved) {
+          if (config.kind === 'car') {
+            emitTireMark(pos.x + rightX * 0.72, pos.z + rightZ * 0.72, dyn.yaw, 0.24, 0.9);
+            emitTireMark(pos.x - rightX * 0.72, pos.z - rightZ * 0.72, dyn.yaw, 0.24, 0.9);
+          } else {
+            emitTireMark(pos.x, pos.z, dyn.yaw, 0.16, 0.75);
+          }
+          emitVehicleParticles({
+            x: pos.x - Math.sin(dyn.yaw) * 0.75,
+            y: pos.y - config.halfExtents[1] + 0.08,
+            z: pos.z - Math.cos(dyn.yaw) * 0.75,
+            kind: 'tire_smoke',
+            count: 2,
+          });
+        } else {
+          emitVehicleParticles({
+            x: pos.x - Math.sin(dyn.yaw) * 0.75,
+            y: pos.y - config.halfExtents[1] + 0.08,
+            z: pos.z - Math.cos(dyn.yaw) * 0.75,
+            kind: 'dirt_debris',
+            count: 2,
+          });
+        }
+      }
+    } else {
+      skidTimerRef.current = 0;
     }
 
-    // Apply horizontal velocity & yaw to Rapier body (preserving gravity/vertical velocity)
+    // Apply horizontal velocity (forward + lateral drift slip) & yaw to Rapier body
     const newFwdX = Math.sin(dyn.yaw);
     const newFwdZ = Math.cos(dyn.yaw);
-    rb.setLinvel({ x: newFwdX * dyn.speed, y: vel.y, z: newFwdZ * dyn.speed }, true);
+    const worldVel = computeWorldVelocityXZ(dyn.yaw, dyn.speed, dyn.lateralSpeed);
+    let targetVx = worldVel.vx;
+    let targetVz = worldVel.vz;
+
+    // Prevent driving into the pond & auto-recover if airborne/pushed inside
+    const pondMargin = Math.max(0.5, config.halfExtents[2] * 0.55);
+    const pondVeh = evaluatePondVehicleState(
+      pos.x,
+      pos.y,
+      pos.z,
+      targetVx,
+      targetVz,
+      pondMargin
+    );
+    if (pondVeh.shouldRecover) {
+      rb.setTranslation(
+        { x: pondVeh.recoveryPos[0], y: pondVeh.recoveryPos[1], z: pondVeh.recoveryPos[2] },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      resetDynamicState(pondVeh.recoveryYaw);
+      quatScratch.current.setFromAxisAngle(yAxis.current, pondVeh.recoveryYaw);
+      rb.setRotation(quatScratch.current, true);
+      audioManager.playWaterSplash(0.95);
+      showInteractionToast(
+        'Recovered from Pond',
+        `${config.name} cannot enter the pond — returned to shore.`
+      );
+      return;
+    }
+    if (pondVeh.blocked) {
+      targetVx = pondVeh.clampedVx;
+      targetVz = pondVeh.clampedVz;
+      dyn.speed = targetVx * newFwdX + targetVz * newFwdZ;
+      if (pondVeh.pushPos) {
+        rb.setTranslation(
+          { x: pondVeh.pushPos[0], y: pondVeh.pushPos[1], z: pondVeh.pushPos[2] },
+          true
+        );
+      }
+      const nowMs = performance.now();
+      if (nowMs - lastPondToastAtRef.current > 3500) {
+        lastPondToastAtRef.current = nowMs;
+        showInteractionToast(
+          'Pond Shoreline',
+          'Vehicles cannot be driven into the campus pond.'
+        );
+        if (Math.abs(prevSpeedRef.current) > 3.0) {
+          audioManager.playVehicleCollision(0.35);
+        }
+      }
+    }
+
+    rb.setLinvel({ x: targetVx, y: vel.y, z: targetVz }, true);
     const q = quatScratch.current.setFromAxisAngle(yAxis.current, dyn.yaw);
     rb.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
 
@@ -467,9 +871,16 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     liveVehicleTransform.z = pos.z;
     liveVehicleTransform.yaw = dyn.yaw;
     liveVehicleTransform.speedMs = dyn.speed;
+    liveVehicleTransform.lateralSpeedMs = dyn.lateralSpeed;
     liveVehicleTransform.maxSpeedMs = config.maxSpeedMs;
+    liveVehicleTransform.leanAngle = dyn.leanAngle;
+    liveVehicleTransform.bodyRollAngle = dyn.bodyRollAngle;
+    liveVehicleTransform.weightTransfer = dyn.weightTransfer;
+    liveVehicleTransform.steerAngle = dyn.steerAngle;
     liveVehicleTransform.isBraking = dyn.isBraking;
     liveVehicleTransform.kind = config.kind;
+    liveVehicleTransform.cockpitOffset = config.cockpitOffset ?? [0, 0.72, 0.12];
+    liveVehicleTransform.bumperOffset = config.bumperOffset ?? [0, 0.52, 1.38];
 
     // Subtle micro-bob on unpaved grass/soil when moving
     const surfaceBump =
@@ -546,19 +957,43 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       reverseLightMatRef.current.emissiveIntensity = dyn.isReversing ? 1.8 : 0.0;
     }
 
-    // Synthesized vehicle + surface + bicycle drivetrain audio
+    // Synthesized vehicle + surface + tire-skid + bicycle drivetrain audio
     audioManager.updateVehicleAudio({
       active: true,
       kind: config.kind,
+      performanceTier: config.performanceTier,
+      gear: dyn.currentGear,
       speedMs: dyn.speed,
       rpmNorm: dyn.engineRpmNorm,
       throttleLoad: dyn.throttleLoad,
       isBraking: dyn.isBraking,
       isPedaling: dyn.isPedaling,
+      isDrifting: dyn.isDrifting,
       surfaceNoiseGain: surf.noiseGain,
       surfaceNoiseFreqHz: surf.noiseFreqHz,
       isWet: surf.isWet,
     });
+
+    // Send 20 Hz validated driver telemetry in multiplayer mode
+    if (useMultiplayerStore.getState().mode === 'multiplayer') {
+      multiplayerManager.sendVehicleDriverInput({
+        vehicleId: spec.instanceId,
+        dtSec: Math.max(0.016, dt),
+        pos: [pos.x, pos.y, pos.z],
+        yaw: dyn.yaw,
+        vel: [targetVx, vel.y, targetVz],
+        speedMs: dyn.speed,
+        steerAngle: dyn.steerAngle,
+        leanAngle: dyn.leanAngle,
+        isBraking: dyn.isBraking,
+        isReversing: dyn.isReversing,
+        throttleLoad: dyn.throttleLoad,
+        gear: dyn.currentGear,
+        rpmNorm: dyn.engineRpmNorm,
+        wheelSpin: dyn.wheelSpin,
+        pedalAngle: dyn.pedalAngle,
+      });
+    }
 
     // Throttled 10 Hz HUD telemetry (zero per-frame React state updates)
     telemetryTimerRef.current += dt;
@@ -568,10 +1003,12 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         vehicleId: spec.instanceId,
         vehicleName: config.name,
         vehicleKind: config.kind,
-        speedKmh: Math.round(Math.abs(dyn.speed) * 3.6),
-        condition: 100,
+        speedKmh: msToKmh(dyn.speed),
+        condition: Math.round(dyn.condition),
         isBraking: dyn.isBraking,
         isReversing: dyn.isReversing,
+        isDrifting: dyn.isDrifting,
+        isDisabled: dyn.disabledTimer > 0,
         driveState: dyn.driveState,
         gear: dyn.currentGear,
         rpmNorm: dyn.engineRpmNorm,
@@ -585,7 +1022,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const renderFallback = () => {
     const assetKey = spec.assetId ?? config.assetId;
     const assetEntry = getCampusAsset(assetKey);
-    const allowGlb = Boolean(assetEntry?.modelUrl) && useHighDetailVehicleGlb;
+    const allowGlb =
+      Boolean(assetEntry?.modelUrl) &&
+      useHighDetailVehicleGlb &&
+      (isDriven || withinGlbLoadRadius);
 
     if (config.kind === 'bicycle') {
       const bikeFallback = (
@@ -614,6 +1054,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             rearWheelRef={rearWheelRef}
             pedalCrankRef={pedalCrankRef}
             isDriven={isDriven}
+            hideRider={isDriven && vehicleCameraMode === 'rider'}
             yOffset={assetEntry.transform.position[1]}
           />
         );
@@ -654,6 +1095,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             frWheelSpinRef={frWheelSpinRef}
             rlWheelSpinRef={rlWheelSpinRef}
             rrWheelSpinRef={rrWheelSpinRef}
+            flSuspRef={flSuspRef}
+            frSuspRef={frSuspRef}
+            rlSuspRef={rlSuspRef}
+            rrSuspRef={rrSuspRef}
             isDriven={isDriven}
             isBraking={dynStateRef.current.isBraking}
             scale={assetEntry.transform.scale?.[0] ?? 0.84}
@@ -687,6 +1132,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           frontWheelRef={frontWheelRef}
           rearWheelRef={rearWheelRef}
           isDriven={isDriven}
+          hideRider={isDriven && vehicleCameraMode === 'rider'}
           scale={assetEntry.transform.scale?.[0] ?? 0.78}
           yOffset={assetEntry.transform.position[1]}
         />
@@ -702,13 +1148,31 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       rotation={[0, spec.spawnYaw, 0]}
       colliders={false}
       enabledRotations={[false, false, false]}
-      mass={config.kind === 'car' ? 950 : config.kind === 'bicycle' ? 25 : 180}
+      mass={config.massKg}
       friction={0}
       linearDamping={0.05}
+      onCollisionEnter={handleCollisionEnter}
       ccd
     >
       <CuboidCollider args={config.halfExtents} friction={0} />
       <group ref={visualGroupRef}>{renderFallback()}</group>
+      {config.kind === 'motorcycle' &&
+        isDriven &&
+        (period === 'night' || period === 'evening' || liveRaceRuntime.forceNightMode) && (
+          <>
+            <primitive object={headlightTarget.current} />
+            <spotLight
+              position={[0, 0.35, 0.72]}
+              target={headlightTarget.current}
+              angle={0.56}
+              penumbra={0.48}
+              intensity={42}
+              distance={55}
+              decay={1.6}
+              color="#fff4d6"
+            />
+          </>
+        )}
     </RigidBody>
   );
 };

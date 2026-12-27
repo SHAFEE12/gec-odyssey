@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Physics } from '@react-three/rapier';
 import { useGameStore } from '../state/gameStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 
 // Collision groups reserved for future vehicles, NPCs, and interactive props
 export const COLLISION_GROUPS = {
@@ -18,7 +19,8 @@ interface PhysicsWorldProps {
 
 export const PhysicsWorld: React.FC<PhysicsWorldProps> = ({ children }) => {
   const phase = useGameStore((s) => s.phase);
-  const paused = phase !== 'playing';
+  const mpMode = useMultiplayerStore((s) => s.mode);
+  const paused = mpMode === 'multiplayer' ? phase === 'menu' || phase === 'loading' : phase !== 'playing';
   const [debugColliders, setDebugColliders] = useState(false);
 
   useEffect(() => {
@@ -37,7 +39,7 @@ export const PhysicsWorld: React.FC<PhysicsWorldProps> = ({ children }) => {
     <Physics
       gravity={[0, -24, 0]}
       paused={paused}
-      timeStep="vary"
+      timeStep={1 / 60}
       debug={import.meta.env.DEV ? debugColliders : false}
     >
       {children}

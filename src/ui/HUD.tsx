@@ -5,7 +5,8 @@ import { perfMonitor } from '../engine/perfMonitor';
 import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
 import { useProgressionStore } from '../missions/progressionStore';
 import { RaceHUD as CompetitiveRaceHUD } from '../racing/RaceHUD';
-import { RaceResultsModal } from '../racing/RaceResultsModal';
+import { useRaceStore } from '../racing/raceStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 
 const ClockReadout: React.FC = React.memo(() => {
   const formatted = useGameStore((s) => s.clockDisplay.formatted);
@@ -17,6 +18,9 @@ const EMPTY_OBJECTIVES: string[] = [];
 const MissionLine: React.FC = React.memo(() => {
   const status = useProgressionStore((s) => s.missionStatuses[MISSIONS[0].id]);
   const done = useProgressionStore((s) => s.completedObjectives[MISSIONS[0].id]) ?? EMPTY_OBJECTIVES;
+  const activeTimeTrial = useProgressionStore((s) => s.activeRace);
+  const compRaceState = useRaceStore((s) => s.raceState);
+  if (activeTimeTrial || compRaceState === 'COUNTDOWN' || compRaceState === 'RACING') return null;
   const story = MISSIONS[0];
   if (status === 'COMPLETED') return null;
   const nextObj = story.objectives.find((o) => !done.includes(o.id));
@@ -72,20 +76,28 @@ const VehicleArcGauge: React.FC<{
   speedKmh: number;
   gear: number;
   rpmNorm: number;
+  condition: number;
   isBicycle: boolean;
   isBraking: boolean;
   isReversing: boolean;
+  isDrifting: boolean;
+  isDisabled: boolean;
   canDismount: boolean;
+  cameraMode: string;
   vehicleName: string;
   surfaceLabel: string;
 }> = ({
   speedKmh,
   gear,
   rpmNorm,
+  condition,
   isBicycle,
   isBraking,
   isReversing,
+  isDrifting,
+  isDisabled,
   canDismount,
+  cameraMode,
   vehicleName,
   surfaceLabel,
 }) => {
@@ -93,7 +105,7 @@ const VehicleArcGauge: React.FC<{
   const r = 44;
   const arcLen = 184.3;
   const fillLen = isBicycle
-    ? Math.min(arcLen, (speedKmh / 28) * arcLen)
+    ? Math.min(arcLen, (speedKmh / 48) * arcLen)
     : Math.max(4, Math.min(arcLen, rpmNorm * arcLen));
   const gearLabel = isBicycle ? '' : gear === -1 ? 'R' : gear === 0 ? 'N' : String(gear);
 
@@ -156,11 +168,16 @@ const VehicleArcGauge: React.FC<{
         <span>{vehicleName}</span>
         <span>&middot;</span>
         <span>{surfaceLabel}</span>
-        {isBraking && <span className="arc-state">Brake</span>}
-        {isReversing && <span className="arc-state">Reverse</span>}
+        {isDisabled && <span className="arc-state">Stalled</span>}
+        {!isDisabled && isDrifting && <span className="arc-state">Drift</span>}
+        {!isDisabled && isBraking && <span className="arc-state">Brake</span>}
+        {!isDisabled && isReversing && <span className="arc-state">Reverse</span>}
+        {condition < 90 && (
+          <span className="arc-state">{condition}% Hull</span>
+        )}
       </div>
       <div className="arc-exit-hint">
-        {canDismount ? '[E] Exit' : 'Slow down to exit'}
+        {canDismount ? `[E] Exit · [C] ${cameraMode}` : `[C] ${cameraMode} · [R] Reset`}
       </div>
     </div>
   );
@@ -182,6 +199,11 @@ export const HUD: React.FC = () => {
   const playerMode = useGameStore((s) => s.playerMode);
   const vehicleTelemetry = useGameStore((s) => s.vehicleTelemetry);
   const vehicleCameraMode = useGameStore((s) => s.vehicleCameraMode);
+  const mpMode = useMultiplayerStore((s) => s.mode);
+  const mpInviteCode = useMultiplayerStore((s) => s.inviteCode);
+  const mpParticipants = useMultiplayerStore((s) => s.participants);
+  const mpPingMs = useMultiplayerStore((s) => s.pingMs);
+  const mpConnectionStatus = useMultiplayerStore((s) => s.connectionStatus);
 
   const healthPct = Math.max(0, Math.min(100, (health / maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (stamina / maxStamina) * 100));
@@ -216,7 +238,6 @@ export const HUD: React.FC = () => {
 
       <TimeTrialHud />
       <CompetitiveRaceHUD />
-      <RaceResultsModal />
 
       {/* Top-center unified notification (never overlaps interaction toast) */}
       {interactionToast ? (
@@ -228,10 +249,17 @@ export const HUD: React.FC = () => {
         <NotificationBanner />
       )}
 
-      {/* Optional Display overlay (hidden by default unless enabled in Settings -> Display) */}
-      {showFps && (
-        <div className="hud-top-right">
-          <div className="hud-perf-chip">{fps} FPS</div>
+      {/* Top-right: Optional FPS & compact multiplayer session pill */}
+      {(showFps || mpMode === 'multiplayer') && (
+        <div className="hud-top-right" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {mpMode === 'multiplayer' && (
+            <div className="hud-perf-chip hud-mp-chip">
+              {mpConnectionStatus === 'reconnecting'
+                ? 'Reconnecting...'
+                : `${mpInviteCode ?? 'ROOM'} · ${mpParticipants.length}/4 · ${mpPingMs} ms`}
+            </div>
+          )}
+          {showFps && <div className="hud-perf-chip">{fps} FPS</div>}
         </div>
       )}
 
@@ -252,7 +280,9 @@ export const HUD: React.FC = () => {
         {showControls && (
           <div className="hud-hint-strip">
             {playerMode === 'DRIVING' ? (
-              <span>W/S Drive &bull; A/D Steer &bull; Space Brake &bull; C Cam ({vehicleCameraMode}) &bull; E Exit</span>
+              <span>W/S Drive &bull; A/D Steer &bull; Space Brake &bull; H Horn &bull; C Cam ({vehicleCameraMode}) &bull; E Exit</span>
+            ) : playerMode === 'PASSENGER' ? (
+              <span>Passenger &bull; Mouse Look &bull; Scroll Zoom &bull; E Exit</span>
             ) : (
               <span>WASD Move &bull; Shift Sprint &bull; E Interact &bull; M Map &bull; J Journal &bull; Esc Pause</span>
             )}
@@ -260,17 +290,25 @@ export const HUD: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom-Right: Automotive Arc Gauge while driving */}
-      {playerMode === 'DRIVING' && (
+      {/* Bottom-Right: Automotive Arc Gauge while driving or riding as passenger */}
+      {(playerMode === 'DRIVING' || playerMode === 'PASSENGER') && (
         <VehicleArcGauge
           speedKmh={vehicleTelemetry.speedKmh}
           gear={vehicleTelemetry.gear}
           rpmNorm={vehicleTelemetry.rpmNorm}
+          condition={vehicleTelemetry.condition}
           isBicycle={vehicleTelemetry.vehicleKind === 'bicycle'}
           isBraking={vehicleTelemetry.isBraking}
           isReversing={vehicleTelemetry.isReversing}
+          isDrifting={Boolean(vehicleTelemetry.isDrifting)}
+          isDisabled={Boolean(vehicleTelemetry.isDisabled)}
           canDismount={vehicleTelemetry.canDismount}
-          vehicleName={vehicleTelemetry.vehicleName}
+          cameraMode={vehicleCameraMode}
+          vehicleName={
+            playerMode === 'PASSENGER'
+              ? `${vehicleTelemetry.vehicleName} · Passenger`
+              : vehicleTelemetry.vehicleName
+          }
           surfaceLabel={vehicleTelemetry.surfaceLabel}
         />
       )}

@@ -248,6 +248,6 @@ console.log('PASS: Mount/dismount state transitions');
     useProgressionStore.getState().advanceRaceCheckpoint();
   }
   assert.equal(useProgressionStore.getState().raceBestPhysicsVersion.race_ring_road_moto, RACE_PHYSICS_VERSION);
-  assert.equal(RACE_PHYSICS_VERSION, 2);
+  assert.equal(RACE_PHYSICS_VERSION, 3);
 }
 console.log('PASS: Sports stats benchmark isolation & race physics version tracking');

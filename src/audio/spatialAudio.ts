@@ -248,15 +248,18 @@ export type FootstepSurface =
   | 'grass'
   | 'soil'
   | 'indoor_tile'
-  | 'wet';
+  | 'wet'
+  | 'water';
 
 export function resolveFootstepSurface(params: {
   x: number;
   z: number;
   isIndoor: boolean;
   isWet: boolean;
+  inWater?: boolean;
 }): FootstepSurface {
   if (params.isIndoor) return 'indoor_tile';
+  if (params.inWater) return 'water';
   if (params.isWet) return 'wet';
   return detectSurfaceId(params.x, params.z);
 }
@@ -269,6 +272,8 @@ export function getFootstepAcoustics(
   switch (surface) {
     case 'indoor_tile':
       return { baseFreqHz: 112 * (isSprinting ? 1.15 : 1), noiseFreqHz: 1650, noiseQ: 2.5, gain: 0.075 * sMul, durationSec: 0.045 };
+    case 'water':
+      return { baseFreqHz: 68, noiseFreqHz: 1380, noiseQ: 0.72, gain: 0.095 * sMul, durationSec: 0.115 };
     case 'wet':
       return { baseFreqHz: 94, noiseFreqHz: 2150, noiseQ: 1.5, gain: 0.08 * sMul, durationSec: 0.07 };
     case 'grass':

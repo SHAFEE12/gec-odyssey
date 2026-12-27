@@ -11,9 +11,9 @@ interface BicycleMeshProps {
   steerPivotRef: React.RefObject<THREE.Group>;
   tiltGroupRef: React.RefObject<THREE.Group>;
   pedalCrankRef: React.RefObject<THREE.Group>;
-  riderRef: React.RefObject<THREE.Group>;
-  leftLegRef: React.RefObject<THREE.Group>;
-  rightLegRef: React.RefObject<THREE.Group>;
+  riderRef?: React.RefObject<THREE.Group>;
+  leftLegRef?: React.RefObject<THREE.Group>;
+  rightLegRef?: React.RefObject<THREE.Group>;
 }
 
 /**

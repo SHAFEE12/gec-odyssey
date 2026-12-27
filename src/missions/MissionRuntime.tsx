@@ -5,6 +5,7 @@ import { gameEvents } from '../events/gameEvents';
 import { livePlayerTransform, useGameStore } from '../state/gameStore';
 import { resolvePlayerInterior } from '../interiors/interiorLayouts';
 import { CAMPUS_RACES, EXPLORATION_LANDMARKS } from './missionData';
+import { EXTERNAL_LOCATIONS } from '../world/externalRoadNetwork';
 import { useProgressionStore } from './progressionStore';
 import { MonotonicRaceTimer } from './raceTimer';
 
@@ -78,6 +79,16 @@ export const MissionRuntime: React.FC = () => {
         const dz = z - lm.z;
         if (dx * dx + dz * dz <= lm.radius * lm.radius) {
           gameEvents.emit('LANDMARK_DISCOVERED', lm.id);
+        }
+      }
+
+      const extDiscovered = useProgressionStore.getState().discoveredExternalLocations;
+      for (const loc of EXTERNAL_LOCATIONS) {
+        if (extDiscovered.includes(loc.id)) continue;
+        const dx = x - loc.x;
+        const dz = z - loc.z;
+        if (dx * dx + dz * dz <= loc.radius * loc.radius) {
+          useProgressionStore.getState().discoverExternalLocation(loc.id, loc.name);
         }
       }
 

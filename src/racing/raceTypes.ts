@@ -11,6 +11,7 @@ export type CompetitiveRaceState =
 
 export type RaceMode = 'time_trial' | 'competitive';
 export type RaceDifficulty = 'easy' | 'normal' | 'hard';
+export type RiderCharacterId = 'aarav' | 'riya' | 'vikram' | 'kabir';
 
 export interface TrackWaypoint {
   id: string;
@@ -48,6 +49,7 @@ export interface RaceTrackDefinition {
   name: string;
   trackVersion: number;
   direction: 'ccw' | 'cw';
+  isPointToPoint?: boolean;
   width: number;
   waypoints: TrackWaypoint[];
   checkpoints: TrackCheckpoint[];
@@ -65,19 +67,32 @@ export interface RaceRewardConfig {
   achievementId?: string;
 }
 
+export interface RaceUnlockRequirement {
+  type: 'always' | 'races_completed' | 'races_list';
+  minCompleted?: number;
+  requiredRaceIds?: readonly string[];
+  label: string;
+}
+
 export interface CompetitiveRaceDefinition {
   id: string;
   name: string;
+  locationName: string;
+  hubId: string;
+  routeSummary: string;
   description: string;
   trackId: string;
   vehicleKind: VehicleKind;
   raceMode: RaceMode;
-  /** Bicycle & car competitive races stay gated until motorcycle vertical slice is verified */
   enabled: boolean;
   disabledReason?: string;
+  isPointToPoint?: boolean;
   lapCount: number;
   opponentCount: number;
+  opponentIds: readonly RiderCharacterId[];
   defaultDifficulty: RaceDifficulty;
+  forceNightMode?: boolean;
+  unlockRequirement: RaceUnlockRequirement;
   rewards: RaceRewardConfig;
   trackVersion: number;
   physicsVersion: number;
@@ -92,6 +107,17 @@ export interface AiDifficultyProfile {
   racingLineAccuracy: number;
   mistakeRate: number;
   lookAheadDist: number;
+}
+
+export interface AiPersonalityProfile {
+  id: RiderCharacterId;
+  name: string;
+  roleTitle: string;
+  accentColor: string;
+  cornerAggression: number; // multiplier on corner entry speed (0.94..1.05)
+  accelFocus: number;       // multiplier on straight acceleration (0.96..1.05)
+  lineDiscipline: number;   // 0..1 reduces lateral weave
+  consistency: number;      // 0..1 reduces mistake amplitude
 }
 
 export interface RaceParticipantSnapshot {
@@ -111,6 +137,7 @@ export interface RaceParticipantSnapshot {
   rank: number; // 1-indexed position (1..4)
   finished: boolean;
   finishTimeMs: number | null;
+  bestLapMs?: number | null;
   wrongWay: boolean;
   stuckTimer: number;
   recoveryCount: number;
@@ -128,6 +155,9 @@ export interface VersionedRaceRecord {
   raceMode: RaceMode;
   difficulty: RaceDifficulty;
   bestMs: number;
+  bestLapMs?: number | null;
+  wins?: number;
+  attempts?: number;
   updatedAtIso: string;
 }
 

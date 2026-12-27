@@ -55,4 +55,5 @@ export interface CharacterPose {
   rightElbowX?: number;
   headPitch?: number;
   headYaw?: number;
+  legStraddle?: number;
 }

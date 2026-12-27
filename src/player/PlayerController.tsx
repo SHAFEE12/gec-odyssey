@@ -12,6 +12,7 @@ import {
   useGameStore,
 } from '../state/gameStore';
 import { resolveCampusZone } from '../world/campusLayout';
+import { evaluatePondPlayerState } from '../world/pondPhysics';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { useCharacterStore } from '../character/characterStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
@@ -29,6 +30,9 @@ import {
   selectLocomotionState,
 } from '../character/characterAnimator';
 import { CharacterAnimationState } from '../character/characterTypes';
+import { multiplayerManager } from '../multiplayer/multiplayerManager';
+import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { SupportedAnimState } from '../../shared/multiplayer/types';
 
 interface PlayerControllerProps {
   targetPositionRef: React.MutableRefObject<THREE.Vector3>;
@@ -84,6 +88,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   const triggerRespawn = useGameStore((s) => s.triggerRespawn);
   const updateTelemetry = useGameStore((s) => s.updateTelemetry);
   const setStamina = useGameStore((s) => s.setStamina);
+  const showInteractionToast = useGameStore((s) => s.showInteractionToast);
 
   const wasSitting = useRef(false);
   const wasDriving = useRef(false);
@@ -103,6 +108,8 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   const walkCycle = useRef(0);
   const prevCycleSin = useRef(0);
   const wasGrounded = useRef(true);
+  const wasInWater = useRef(false);
+  const lastPondToastAtRef = useRef(0);
   const landingTimer = useRef(0);
   const idleTime = useRef(0);
   const staminaRef = useRef(100);
@@ -124,7 +131,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   // Handle manual or out-of-bounds respawn
   useEffect(() => {
     if (!rigidBodyRef.current) return;
-    rigidBodyRef.current.setEnabled(playerMode !== 'DRIVING');
+    rigidBodyRef.current.setEnabled(playerMode !== 'DRIVING' && playerMode !== 'PASSENGER');
     rigidBodyRef.current.setTranslation(
       { x: SPAWN_POINT[0], y: SPAWN_POINT[1], z: SPAWN_POINT[2] },
       true
@@ -164,15 +171,16 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     }
   }, [sittingState, setStamina]);
 
-  // Disable player rigid body & collider while driving; re-enable on dismount
+  // Disable player rigid body & collider while driving or riding as passenger; re-enable on dismount
   useEffect(() => {
     const rb = rigidBodyRef.current;
     if (!rb) return;
-    if (playerMode === 'DRIVING' && !wasDriving.current) {
+    const inVeh = playerMode === 'DRIVING' || playerMode === 'PASSENGER';
+    if (inVeh && !wasDriving.current) {
       wasDriving.current = true;
       rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
       rb.setEnabled(false);
-    } else if (playerMode !== 'DRIVING' && wasDriving.current) {
+    } else if (!inVeh && wasDriving.current) {
       wasDriving.current = false;
       rb.setEnabled(true);
     }
@@ -196,9 +204,68 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
 
   useFrame((_, delta) => {
     const rb = rigidBodyRef.current;
-    if (!rb || phase !== 'playing') return;
-
+    if (!rb) return;
+    const mpMode = useMultiplayerStore.getState().mode;
     const dt = Math.min(delta, 0.05);
+
+    // Apply authoritative multiplayer spawn or reconciliation correction when queued
+    if (mpMode === 'multiplayer') {
+      if (liveMultiplayerRuntime.pendingSpawnPos) {
+        const sp = liveMultiplayerRuntime.pendingSpawnPos;
+        liveMultiplayerRuntime.pendingSpawnPos = null;
+        rb.setTranslation({ x: sp[0], y: sp[1], z: sp[2] }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        targetPositionRef.current.set(sp[0], sp[1], sp[2]);
+        livePlayerTransform.x = sp[0];
+        livePlayerTransform.y = sp[1];
+        livePlayerTransform.z = sp[2];
+        return;
+      }
+      if (liveMultiplayerRuntime.pendingCorrectionPos) {
+        const cp = liveMultiplayerRuntime.pendingCorrectionPos;
+        liveMultiplayerRuntime.pendingCorrectionPos = null;
+        rb.setTranslation({ x: cp[0], y: cp[1], z: cp[2] }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        targetPositionRef.current.set(cp[0], cp[1], cp[2]);
+        livePlayerTransform.x = cp[0];
+        livePlayerTransform.y = cp[1];
+        livePlayerTransform.z = cp[2];
+        return;
+      }
+    }
+
+    if (phase !== 'playing') {
+      // In multiplayer, pausing suspends local input & sends idle/paused state without freezing the world
+      if (
+        mpMode === 'multiplayer' &&
+        phase === 'paused' &&
+        playerMode !== 'DRIVING' &&
+        playerMode !== 'PASSENGER'
+      ) {
+        const pos = rb.translation();
+        const vel = rb.linvel();
+        rb.setLinvel({ x: 0, y: Math.min(vel.y, 0), z: 0 }, true);
+        const pausedAnim: SupportedAnimState = sittingState ? 'sit' : 'idle';
+        idleTime.current += dt;
+        computeCharacterPose(pausedAnim, idleTime.current, targetPose.current);
+        lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-12 * dt));
+        applyPoseToJoints(joints, currentPose.current);
+        multiplayerManager.sendPlayerUpdate({
+          dtSec: Math.max(0.016, dt),
+          pos: [pos.x, pos.y, pos.z],
+          yaw: characterYaw.current,
+          vel: [0, 0, 0],
+          moveDir: [0, 0],
+          animState: pausedAnim,
+          isGrounded: true,
+          isSprinting: false,
+          isSitting: Boolean(sittingState),
+          isPaused: true,
+          interiorBuildingId: useGameStore.getState().currentInterior.buildingId,
+        });
+      }
+      return;
+    }
 
     // DEV-ONLY safe debug repositioning (stripped in production builds)
     if (import.meta.env.DEV && devRepositionRef.current?.pos) {
@@ -224,13 +291,18 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
       if (meshGroupRef.current) meshGroupRef.current.visible = false;
       return;
-    } else if (meshGroupRef.current && playerMode !== 'DRIVING' && !meshGroupRef.current.visible) {
+    } else if (
+      meshGroupRef.current &&
+      playerMode !== 'DRIVING' &&
+      playerMode !== 'PASSENGER' &&
+      !meshGroupRef.current.visible
+    ) {
       meshGroupRef.current.visible = true;
     }
 
-    // While driving, player rigid body is disabled via setEnabled(false);
+    // While driving or riding as passenger, player rigid body is disabled via setEnabled(false);
     // mirror vehicle position for minimap, zones, and camera target.
-    if (playerMode === 'DRIVING') {
+    if (playerMode === 'DRIVING' || playerMode === 'PASSENGER') {
       livePlayerTransform.x = liveVehicleTransform.x;
       livePlayerTransform.y = liveVehicleTransform.y;
       livePlayerTransform.z = liveVehicleTransform.z;
@@ -266,6 +338,9 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
       const sitInput = isMapOpen ? { jump: false } : inputManager.consumeSnapshot();
       if (sitInput.jump) {
+        if (mpMode === 'multiplayer') {
+          multiplayerManager.sendStandRequest();
+        }
         standUp();
         return;
       }
@@ -273,6 +348,21 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-14 * dt));
       if (meshGroupRef.current) meshGroupRef.current.rotation.y = characterYaw.current;
       applyPoseToJoints(joints, currentPose.current);
+      if (mpMode === 'multiplayer') {
+        multiplayerManager.sendPlayerUpdate({
+          dtSec: Math.max(0.016, dt),
+          pos: [pos.x, pos.y, pos.z],
+          yaw: characterYaw.current,
+          vel: [0, 0, 0],
+          moveDir: [0, 0],
+          animState: 'sit',
+          isGrounded: true,
+          isSprinting: false,
+          isSitting: true,
+          isPaused: false,
+          interiorBuildingId: useGameStore.getState().currentInterior.buildingId,
+        });
+      }
       return;
     }
 
@@ -280,6 +370,29 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       triggerRespawn();
       return;
     }
+
+    // Pond wading, deep-water resistance, and deep-basin shore recovery
+    const pondEval = evaluatePondPlayerState(pos.x, pos.y, pos.z);
+    if (pondEval.shouldRecover) {
+      rb.setTranslation(
+        { x: pondEval.recoveryPos[0], y: pondEval.recoveryPos[1], z: pondEval.recoveryPos[2] },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      wasInWater.current = false;
+      audioManager.playWaterSplash(1.0);
+      const nowMs = performance.now();
+      if (nowMs - lastPondToastAtRef.current > 2500) {
+        lastPondToastAtRef.current = nowMs;
+        showInteractionToast('Deep Water', 'Returned safely to the pond shore.');
+      }
+      return;
+    }
+
+    if (pondEval.inWater && !wasInWater.current) {
+      audioManager.playWaterSplash(Math.min(1, 0.45 + Math.abs(vel.y) * 0.08));
+    }
+    wasInWater.current = pondEval.inWater;
 
     // Grounded check via pre-allocated downward raycast
     const ray = groundRayRef.current;
@@ -291,7 +404,11 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
 
     if (isGrounded && !wasGrounded.current && vel.y < -2.5) {
       landingTimer.current = 0.18;
-      audioManager.playLand();
+      if (pondEval.inWater) {
+        audioManager.playWaterSplash(0.65);
+      } else {
+        audioManager.playLand();
+      }
     }
     wasGrounded.current = isGrounded;
 
@@ -327,7 +444,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       staminaRef.current = Math.min(100, staminaRef.current + 18 * dt);
     }
 
-    const targetSpeed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
+    const targetSpeed = (isSprinting ? SPRINT_SPEED : WALK_SPEED) * pondEval.speedMultiplier;
     let desiredVx = 0;
     let desiredVz = 0;
 
@@ -355,12 +472,28 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     }
 
     const accel = isGrounded ? 18 : 7;
-    const nextVx = THREE.MathUtils.lerp(vel.x, desiredVx, Math.min(1, accel * dt));
-    const nextVz = THREE.MathUtils.lerp(vel.z, desiredVz, Math.min(1, accel * dt));
+    let nextVx = THREE.MathUtils.lerp(vel.x, desiredVx, Math.min(1, accel * dt));
+    let nextVz = THREE.MathUtils.lerp(vel.z, desiredVz, Math.min(1, accel * dt));
+
+    if (pondEval.isDeepBlocked) {
+      const radialVel = nextVx * pondEval.outwardX + nextVz * pondEval.outwardZ;
+      if (radialVel < 0) {
+        nextVx = nextVx - radialVel * pondEval.outwardX + pondEval.outwardX * 1.1;
+        nextVz = nextVz - radialVel * pondEval.outwardZ + pondEval.outwardZ * 1.1;
+        const nowMs = performance.now();
+        if (nowMs - lastPondToastAtRef.current > 4000) {
+          lastPondToastAtRef.current = nowMs;
+          showInteractionToast(
+            'Deep Water',
+            'You can wade along the ghat steps and shallow edge, but the center is too deep.'
+          );
+        }
+      }
+    }
 
     let nextVy = vel.y;
     if (input.jump && coyoteTimer.current > 0 && jumpCooldown.current <= 0) {
-      nextVy = JUMP_VELOCITY;
+      nextVy = JUMP_VELOCITY * (pondEval.inWater ? 0.84 : 1.0);
       coyoteTimer.current = 0;
       jumpCooldown.current = 0.25;
       audioManager.playJump();
@@ -403,6 +536,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
           z: pos.z,
           isIndoor: gs.currentInterior.buildingId !== null,
           isWet: gs.weatherMode === 'rain',
+          inWater: pondEval.inWater,
         });
         audioManager.playFootstep(isSprinting, footSurf);
       }
@@ -414,6 +548,32 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     computeCharacterPose(animState, cycleParam, targetPose.current);
     lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-16 * dt));
     applyPoseToJoints(joints, currentPose.current);
+
+    if (mpMode === 'multiplayer') {
+      const syncAnim: SupportedAnimState =
+        animState === 'walk' ||
+        animState === 'run' ||
+        animState === 'sprint' ||
+        animState === 'jump' ||
+        animState === 'land' ||
+        animState === 'sit'
+          ? animState
+          : 'idle';
+      const invSpd = horizSpeed > 0.05 ? 1 / horizSpeed : 0;
+      multiplayerManager.sendPlayerUpdate({
+        dtSec: Math.max(0.016, dt),
+        pos: [pos.x, pos.y, pos.z],
+        yaw: characterYaw.current,
+        vel: [nextVx, nextVy, nextVz],
+        moveDir: hasMove ? [nextVx * invSpd, nextVz * invSpd] : [0, 0],
+        animState: syncAnim,
+        isGrounded,
+        isSprinting,
+        isSitting: false,
+        isPaused: false,
+        interiorBuildingId: useGameStore.getState().currentInterior.buildingId,
+      });
+    }
 
     // Throttled telemetry sync (5 Hz) — only push to Zustand when values actually change
     // (Minimap runs at 30 Hz directly off livePlayerTransform with zero React re-renders)
@@ -472,7 +632,11 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     >
       <CapsuleCollider args={[0.48, 0.34]} />
 
-      <group ref={meshGroupRef} position={[0, -0.82, 0]} visible={playerMode !== 'DRIVING'}>
+      <group
+        ref={meshGroupRef}
+        position={[0, -0.82, 0]}
+        visible={playerMode !== 'DRIVING' && playerMode !== 'PASSENGER'}
+      >
         {playerAvatarAsset?.modelUrl ? (
           <AvatarGltfView
             url={playerAvatarAsset.modelUrl}

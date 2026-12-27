@@ -118,14 +118,16 @@ export const EnvironmentLighting: React.FC = () => {
     );
   });
 
-  // Layered distant Sheikhpura horizon ridges (smooth spherical silhouettes melting into aerial fog)
+  // Layered distant Sheikhpura horizon ridges (beyond external countryside loop)
   const distantHills = useMemo(
     () => [
-      { pos: [115, -4, -225] as [number, number, number], scale: [120, 26, 75] as [number, number, number], rotY: 0.3 },
-      { pos: [25, -4, -245] as [number, number, number], scale: [145, 22, 70] as [number, number, number], rotY: -0.2 },
-      { pos: [-110, -4, -235] as [number, number, number], scale: [130, 25, 80] as [number, number, number], rotY: 0.15 },
-      { pos: [-215, -4, -120] as [number, number, number], scale: [95, 20, 120] as [number, number, number], rotY: 0.7 },
-      { pos: [215, -4, -95] as [number, number, number], scale: [95, 19, 115] as [number, number, number], rotY: -0.6 },
+      { pos: [190, -4, -490] as [number, number, number], scale: [185, 34, 110] as [number, number, number], rotY: 0.3 },
+      { pos: [-25, -4, -520] as [number, number, number], scale: [215, 30, 105] as [number, number, number], rotY: -0.2 },
+      { pos: [-240, -4, -480] as [number, number, number], scale: [185, 32, 115] as [number, number, number], rotY: 0.15 },
+      { pos: [-520, -4, -140] as [number, number, number], scale: [130, 26, 195] as [number, number, number], rotY: 0.7 },
+      { pos: [520, -4, -95] as [number, number, number], scale: [135, 25, 190] as [number, number, number], rotY: -0.6 },
+      { pos: [120, -4, 490] as [number, number, number], scale: [210, 28, 120] as [number, number, number], rotY: 0.1 },
+      { pos: [-220, -4, 480] as [number, number, number], scale: [190, 26, 115] as [number, number, number], rotY: -0.25 },
     ],
     []
   );

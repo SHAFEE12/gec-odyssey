@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { livePlayerTransform, liveVehiclePositions, useGameStore } from '../state/gameStore';
+import { livePlayerTransform, liveVehiclePositions, liveVehicleTransform, useGameStore } from '../state/gameStore';
 import { perfMonitor } from '../engine/perfMonitor';
 import {
   CAMPUS_BUILDINGS_2D,
@@ -7,12 +7,16 @@ import {
   CAMPUS_POND_2D,
   CAMPUS_ROADS_2D,
 } from '../world/campusLayout';
+import { EXTERNAL_ROAD_POLYLINES, RACING_HUBS } from '../world/externalRoadNetwork';
 import {
   INTERIOR_PORTALS_2D,
   INTERIOR_ROOMS_2D,
 } from '../interiors/interiorLayouts';
 import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
 import { useProgressionStore } from '../missions/progressionStore';
+import { COMPETITIVE_RACES, RACE_TRACKS } from '../racing/raceTracks';
+import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 
 const SIZE = 162;
 const HALF = SIZE / 2;
@@ -65,7 +69,11 @@ export const Minimap: React.FC = () => {
             const ctx = canvas.getContext('2d');
             if (ctx) {
               const isIndoor = interior.buildingId !== null;
-              const SCALE = isIndoor ? 3.2 : 1.16;
+              const speedFactor =
+                state.playerMode === 'DRIVING'
+                  ? Math.min(1, Math.max(0, (Math.abs(liveVehicleTransform.speedMs) - 8) / 11))
+                  : 0;
+              const SCALE = isIndoor ? 3.2 : 1.16 - speedFactor * 0.34;
 
               ctx.clearRect(0, 0, SIZE, SIZE);
 
@@ -90,6 +98,34 @@ export const Minimap: React.FC = () => {
                 ctx.strokeStyle = 'rgba(115, 121, 112, 0.35)';
                 ctx.lineWidth = 0.7;
                 ctx.strokeRect(rx, rz, road.w * SCALE, road.d * SCALE);
+              }
+
+              // External Countryside Roads
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              for (const poly of EXTERNAL_ROAD_POLYLINES) {
+                ctx.strokeStyle = '#242724';
+                ctx.lineWidth = Math.max(3, poly.width * SCALE);
+                ctx.beginPath();
+                poly.points.forEach(([x, z], idx) => {
+                  const sx = (x - px) * SCALE;
+                  const sz = (z - pz) * SCALE;
+                  if (idx === 0) ctx.moveTo(sx, sz);
+                  else ctx.lineTo(sx, sz);
+                });
+                ctx.stroke();
+              }
+
+              // Racing Hubs outside gate
+              for (const hub of RACING_HUBS) {
+                const hx = (hub.x - px) * SCALE;
+                const hz = (hub.z - pz) * SCALE;
+                if (Math.hypot(hx, hz) < HALF - 8) {
+                  ctx.fillStyle = '#f59e0b';
+                  ctx.beginPath();
+                  ctx.arc(hx, hz, 2.8, 0, Math.PI * 2);
+                  ctx.fill();
+                }
               }
 
               // Pond (quiet deep slate-teal)
@@ -211,7 +247,52 @@ export const Minimap: React.FC = () => {
                 }
               }
 
-              // Active race checkpoint
+              // Active competitive race route, next checkpoint & live opponent dots
+              const raceStoreState = useRaceStore.getState();
+              if (liveRaceRuntime.active && raceStoreState.activeRaceId) {
+                const def = COMPETITIVE_RACES.find((r) => r.id === raceStoreState.activeRaceId);
+                const track = def ? RACE_TRACKS[def.trackId] : null;
+                if (track) {
+                  ctx.strokeStyle = 'rgba(172, 149, 112, 0.75)';
+                  ctx.lineWidth = 2.0;
+                  ctx.beginPath();
+                  const wps = track.isPointToPoint
+                    ? track.waypoints
+                    : [...track.waypoints, track.waypoints[0]];
+                  wps.forEach((wp, idx) => {
+                    const wx = (wp.x - px) * SCALE;
+                    const wz = (wp.z - pz) * SCALE;
+                    if (idx === 0) ctx.moveTo(wx, wz);
+                    else ctx.lineTo(wx, wz);
+                  });
+                  ctx.stroke();
+
+                  const cp = track.checkpoints[raceStoreState.playerNextCheckpoint - 1];
+                  if (cp) {
+                    drawEdgeWaypoint(cp.x, cp.z, cp.isFinishLine ? '#f59e0b' : '#22c55e', true);
+                  }
+                  for (const snap of liveRaceRuntime.participants) {
+                    if (snap.isPlayer) continue;
+                    const ox = (snap.x - px) * SCALE;
+                    const oz = (snap.z - pz) * SCALE;
+                    if (Math.hypot(ox, oz) < HALF - 6) {
+                      ctx.fillStyle = snap.accentColor;
+                      ctx.beginPath();
+                      ctx.arc(ox, oz, 2.8, 0, Math.PI * 2);
+                      ctx.fill();
+                    }
+                  }
+                }
+              }
+
+              // Remote multiplayer friends (shown smoothly within or at edge of radar)
+              if (useMultiplayerStore.getState().mode === 'multiplayer') {
+                for (const meta of liveMultiplayerRuntime.remoteMeta.values()) {
+                  drawEdgeWaypoint(meta.pos[0], meta.pos[2], meta.accentColor, false);
+                }
+              }
+
+              // Active race checkpoint (Time Trial)
               if (prog.activeRace) {
                 const def = CAMPUS_RACES.find((r) => r.id === prog.activeRace?.raceId);
                 const cp = def?.checkpoints[prog.activeRace.checkpointIndex];

@@ -1,3 +1,5 @@
+import { detectExternalSurface } from '../world/externalRoadNetwork';
+
 export type SurfaceId = 'asphalt' | 'concrete' | 'grass' | 'soil';
 
 export interface SurfaceProperties {
@@ -132,15 +134,20 @@ export function detectSurfaceId(x: number, z: number): SurfaceId {
 
   // Administrative Front Plaza
   if (Math.abs(x) <= 38.0 && z >= 45.0 && z <= 71.0) return 'concrete';
-  // Pond concrete rim & north stepped ghat (centered at [-14, -43])
+  // Pond concrete rim & north/south stepped ghats (centered at [-14, -43])
   const pdx = x + 14.0;
   const pdz = z + 43.0;
   const pDistSq = pdx * pdx + pdz * pdz;
   if (pDistSq >= 16.0 * 16.0 && pDistSq <= 18.2 * 18.2) return 'concrete';
   if (Math.abs(pdx) <= 5.2 && z >= -61.0 && z <= -58.0) return 'concrete';
+  if (Math.abs(pdx) <= 5.2 && z >= -28.0 && z <= -25.0) return 'concrete';
 
   // West sports field central sandy pitch
   if (x >= -77.0 && x <= -63.0 && z >= 5.0 && z <= 39.0) return 'soil';
+
+  // External Bihar road network, bridge decks & racing hub pads
+  const extSurface = detectExternalSurface(x, z);
+  if (extSurface) return extSurface;
 
   return 'grass';
 }

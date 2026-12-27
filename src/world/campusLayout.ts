@@ -1,3 +1,5 @@
+import { resolveExternalZone } from './externalRoadNetwork';
+
 export interface ZoneDefinition {
   name: string;
   minX: number;
@@ -117,7 +119,8 @@ export function resolveCampusZone(x: number, z: number): string {
       return zone.name;
     }
   }
-  if (z > 74) return 'Campus Approach Road';
+  const external = resolveExternalZone(x, z);
+  if (external) return external;
   return 'Campus Grounds';
 }
 
@@ -191,7 +194,7 @@ export const BENCH_POSITIONS: { pos: [number, number, number]; rotY: number }[] 
   { pos: [-25, 0, 14], rotY: Math.PI / 2 },
   { pos: [-17, 0, 14], rotY: -Math.PI / 2 },
   { pos: [16, 0, 20], rotY: Math.PI / 2 },
-  { pos: [-14, 0, -26], rotY: 0 },
+  { pos: [-22, 0, -26.5], rotY: -0.35 },
   { pos: [0, 0, -26], rotY: 0 },
   { pos: [-46, 0, 30], rotY: -Math.PI / 2 },
   { pos: [-46, 0, 6], rotY: -Math.PI / 2 },

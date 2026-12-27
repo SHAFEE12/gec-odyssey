@@ -1,32 +1,41 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { liveVehicleTransform, useGameStore } from '../state/gameStore';
+import { liveVehicleTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
+import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { audioManager } from '../audio/audioManager';
 import { useProgressionStore } from '../missions/progressionStore';
 import { MonotonicRaceTimer } from '../missions/raceTimer';
+import { MotorcycleMesh } from '../vehicles/MotorcycleMesh';
+import { MotorcycleGltfView } from '../vehicles/VehicleGltfViews';
 import { VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 import { createEffectiveSurface, resolveCampusSurfaceInto } from '../vehicles/surfacePhysics';
 import {
+  computeWorldVelocityXZ,
   createVehicleDynamicState,
   stepVehicleDynamics,
   VehicleDynamicState,
 } from '../vehicles/vehicleDynamics';
+import { evaluateVehicleCollision } from '../vehicles/collisionSystem';
+import { emitVehicleParticles } from '../vehicles/VehicleEffects';
+import { liveTrafficPositions } from '../vehicles/trafficRoutes';
 import {
-  AiControlOutput,
   computeAiControl,
   computeRaceStandings,
+  computeSlipstreamStrength,
   computeTotalProgress,
   detectWrongWay,
   didCrossCheckpoint,
   findNearestWaypointIndex,
 } from './raceAi';
-import { AI_OPPONENT_PRESETS, COMPETITIVE_RACES, DIFFICULTY_PROFILES, RACE_TRACKS } from './raceTracks';
+import { COMPETITIVE_RACES, DIFFICULTY_PROFILES, RACE_TRACKS } from './raceTracks';
+import { RING_SOCIETY_RIDERS } from './ringSociety';
 import { liveRaceRuntime, useRaceStore } from './raceStore';
-import { RaceParticipantSnapshot } from './raceTypes';
+import { RaceParticipantSnapshot, RiderCharacterId } from './raceTypes';
 
 interface AiAgentRuntime {
   id: string;
+  riderId: RiderCharacterId;
   name: string;
   accentColor: string;
   dyn: VehicleDynamicState;
@@ -42,23 +51,28 @@ interface AiAgentRuntime {
   finishTimeMs: number | null;
   stuckTimer: number;
   recoveryCount: number;
-  aiCtrl: AiControlOutput;
+  aiCtrl: ReturnType<typeof computeAiControl>;
   meshRef: React.RefObject<THREE.Group>;
   bodyTiltRef: React.RefObject<THREE.Group>;
+  steerPivotRef: React.RefObject<THREE.Group>;
   frontWheelRef: React.RefObject<THREE.Group>;
   rearWheelRef: React.RefObject<THREE.Group>;
 }
 
 /**
- * Temporary competitive racing runtime with 3 deterministic AI opponents.
+ * Competitive racing runtime supporting Campus Championship, The Gate Run,
+ * Highway Sprint, Midnight Odyssey, and Odyssey Grand Prix.
  * Mounts zero permanent meshes/vehicles when no race is active.
- * AI opponents run through the EXACT SAME `stepVehicleDynamics` + `resolveCampusSurfaceInto`
- * as the player vehicle — no spline teleporting, no rubber-banding, no duplicate audio nodes.
  */
 export const RaceWorld: React.FC = () => {
   const phase = useGameStore((s) => s.phase);
+  const period = useGameStore((s) => s.clockDisplay.period);
+  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
   const raceState = useRaceStore((s) => s.raceState);
   const activeRaceId = useRaceStore((s) => s.activeRaceId);
+  const playerNextCpHud = useRaceStore((s) => s.playerNextCheckpoint);
+  const playerLapHud = useRaceStore((s) => s.playerLap);
 
   const isVisible =
     raceState === 'PREPARING' ||
@@ -66,9 +80,9 @@ export const RaceWorld: React.FC = () => {
     raceState === 'RACING' ||
     raceState === 'FINISHED';
 
-  // Reusable refs for the 3 temporary AI motorcycles
   const meshRefs = [useRef<THREE.Group>(null), useRef<THREE.Group>(null), useRef<THREE.Group>(null)];
   const tiltRefs = [useRef<THREE.Group>(null), useRef<THREE.Group>(null), useRef<THREE.Group>(null)];
+  const steerRefs = [useRef<THREE.Group>(null), useRef<THREE.Group>(null), useRef<THREE.Group>(null)];
   const fwRefs = [useRef<THREE.Group>(null), useRef<THREE.Group>(null), useRef<THREE.Group>(null)];
   const rwRefs = [useRef<THREE.Group>(null), useRef<THREE.Group>(null), useRef<THREE.Group>(null)];
 
@@ -77,9 +91,12 @@ export const RaceWorld: React.FC = () => {
     prevX: 0,
     prevZ: 0,
     lap: 1,
+    lapStartMs: 0,
+    bestLapMs: null as number | null,
     lastCpIdx: -1,
     nextCpIdx: 0,
     wrongWay: false,
+    missedCheckpointHint: false,
     finished: false,
     finishTimeMs: null as number | null,
   });
@@ -91,10 +108,14 @@ export const RaceWorld: React.FC = () => {
     { x: 0, z: 0 },
     { x: 0, z: 0 },
   ]);
+  const slipNeighborsRef = useRef<Array<{ x: number; z: number }>>([
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+  ]);
   const snapshotsRef = useRef<RaceParticipantSnapshot[]>([]);
   const lastPrepIdRef = useRef<string | null>(null);
 
-  // Freeze race clock immediately on pause/tab backgrounding
   useEffect(() => {
     timerRef.current.setPaused(phase !== 'playing');
   }, [phase]);
@@ -116,14 +137,17 @@ export const RaceWorld: React.FC = () => {
     const track = RACE_TRACKS[def.trackId];
     if (!track) return;
 
+    const oppIds = def.opponentIds;
     const agents: AiAgentRuntime[] = [];
     for (let i = 0; i < def.opponentCount; i++) {
-      const preset = AI_OPPONENT_PRESETS[i];
+      const riderId = oppIds[i % oppIds.length];
+      const rider = RING_SOCIETY_RIDERS[riderId];
       const slot = track.startingGrid[i % track.startingGrid.length];
       agents.push({
-        id: preset.id,
-        name: preset.name,
-        accentColor: preset.accentColor,
+        id: `ai_${rider.id}_${i}`,
+        riderId,
+        name: rider.name,
+        accentColor: rider.accentColor,
         dyn: createVehicleDynamicState(slot.yaw),
         x: slot.x,
         z: slot.z,
@@ -148,6 +172,7 @@ export const RaceWorld: React.FC = () => {
         },
         meshRef: meshRefs[i],
         bodyTiltRef: tiltRefs[i],
+        steerPivotRef: steerRefs[i],
         frontWheelRef: fwRefs[i],
         rearWheelRef: rwRefs[i],
       });
@@ -158,9 +183,12 @@ export const RaceWorld: React.FC = () => {
       prevX: pSlot.x,
       prevZ: pSlot.z,
       lap: 1,
+      lapStartMs: 0,
+      bestLapMs: null,
       lastCpIdx: -1,
       nextCpIdx: 0,
       wrongWay: false,
+      missedCheckpointHint: false,
       finished: false,
       finishTimeMs: null,
     };
@@ -170,7 +198,6 @@ export const RaceWorld: React.FC = () => {
     hudSyncTimerRef.current = 0;
     lastPrepIdRef.current = activeRaceId;
 
-    // Immediately transition PREPARING -> COUNTDOWN once grid state is initialized
     useRaceStore.getState().beginCountdown();
   }, [raceState, activeRaceId]);
 
@@ -187,12 +214,16 @@ export const RaceWorld: React.FC = () => {
     if (!track) return;
 
     const dt = Math.min(delta, 0.05);
-    const vehicleCfg = VEHICLE_CONFIGS.gec_rider_150;
+    const vehicleCfg =
+      def.id === 'race_highway_sprint' ||
+      def.id === 'race_midnight_odyssey' ||
+      def.id === 'race_odyssey_gp'
+        ? VEHICLE_CONFIGS.gec_sports_bike
+        : VEHICLE_CONFIGS.gec_rider_150;
     const diffCfg = DIFFICULTY_PROFILES[store.selectedDifficulty];
     const weather = useGameStore.getState().weatherMode;
     const cpCount = track.checkpoints.length;
 
-    // Advance monotonic race timer
     const timerRes = timerRef.current.sync(
       {
         raceId: def.id,
@@ -212,7 +243,6 @@ export const RaceWorld: React.FC = () => {
         store.beginRacing();
         audioManager.playRaceGo();
       }
-      // Keep AI meshes placed cleanly on starting grid during countdown
       const agents = agentsRef.current;
       for (let i = 0; i < agents.length; i++) {
         const a = agents[i];
@@ -228,15 +258,31 @@ export const RaceWorld: React.FC = () => {
     const elapsedSec = elapsedMs / 1000;
     liveRaceRuntime.elapsedMs = elapsedMs;
 
-    // 1. Update player swept checkpoint, lap & wrong-way tracking
+    // 1. Player checkpoint, lap split, missed-checkpoint guidance & wrong-way tracking
     const p = playerTrackRef.current;
     const px = liveVehicleTransform.x;
     const pz = liveVehicleTransform.z;
     const pyaw = liveVehicleTransform.yaw;
     const pspeed = liveVehicleTransform.speedMs;
 
+    const agents = agentsRef.current;
+    for (let i = 0; i < agents.length; i++) {
+      slipNeighborsRef.current[i].x = agents[i].x;
+      slipNeighborsRef.current[i].z = agents[i].z;
+    }
+    const slipstream =
+      state === 'RACING' && !p.finished
+        ? computeSlipstreamStrength({
+            x: px,
+            z: pz,
+            yaw: pyaw,
+            speedMs: pspeed,
+            others: slipNeighborsRef.current,
+          })
+        : 0;
+    liveRaceRuntime.playerSlipstream = slipstream;
+
     if (!p.finished && state === 'RACING') {
-      // Handle multiple crossings in a single frame if ever needed
       let guard = 0;
       while (guard < 3 && !p.finished) {
         guard += 1;
@@ -245,7 +291,14 @@ export const RaceWorld: React.FC = () => {
           break;
         }
         p.lastCpIdx = p.nextCpIdx;
+        p.missedCheckpointHint = false;
         if (p.nextCpIdx === cpCount - 1) {
+          const lapDuration = elapsedMs - p.lapStartMs;
+          if (p.bestLapMs === null || lapDuration < p.bestLapMs) {
+            p.bestLapMs = lapDuration;
+          }
+          p.lapStartMs = elapsedMs;
+
           if (p.lap >= def.lapCount) {
             p.finished = true;
             p.finishTimeMs = elapsedMs;
@@ -260,15 +313,27 @@ export const RaceWorld: React.FC = () => {
           audioManager.playRaceCheckpoint();
         }
       }
+
       const nextCp = track.checkpoints[p.nextCpIdx];
       p.wrongWay = nextCp ? detectWrongWay(pyaw, nextCp.dirX, nextCp.dirZ, pspeed) : false;
       if (p.wrongWay) audioManager.playRaceWrongWay();
+
+      // Detect if player drove past the expected checkpoint into a later checkpoint out of sequence
+      if (nextCp && p.nextCpIdx < cpCount - 1) {
+        const followingCp = track.checkpoints[p.nextCpIdx + 1];
+        if (
+          followingCp &&
+          Math.hypot(px - followingCp.x, pz - followingCp.z) < followingCp.radius + 10 &&
+          Math.hypot(px - nextCp.x, pz - nextCp.z) > 28
+        ) {
+          p.missedCheckpointHint = true;
+        }
+      }
       p.prevX = px;
       p.prevZ = pz;
     }
 
-    // 2. Step AI opponents using the EXACT same vehicleDynamics + surfacePhysics
-    const agents = agentsRef.current;
+    // 2. Step AI opponents using personality profiles + same vehicleDynamics
     const neighbors = neighborScratchRef.current;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
@@ -276,7 +341,6 @@ export const RaceWorld: React.FC = () => {
       a.prevZ = a.z;
 
       if (a.finished) {
-        // Gentle coast to stop after finish line
         const surf = resolveCampusSurfaceInto(a.x, a.z, weather, surfScratchRef.current);
         stepVehicleDynamics(vehicleCfg, a.dyn, {
           forward: false,
@@ -286,10 +350,10 @@ export const RaceWorld: React.FC = () => {
           dt,
           surface: surf,
         });
-        a.x += Math.sin(a.dyn.yaw) * a.dyn.speed * dt;
-        a.z += Math.cos(a.dyn.yaw) * a.dyn.speed * dt;
+        const finishVel = computeWorldVelocityXZ(a.dyn.yaw, a.dyn.speed, a.dyn.lateralSpeed);
+        a.x += finishVel.vx * dt;
+        a.z += finishVel.vz * dt;
       } else {
-        // Build neighbor list (player + other AI) without heap allocations
         let ni = 0;
         neighbors[ni].x = px;
         neighbors[ni].z = pz;
@@ -300,10 +364,22 @@ export const RaceWorld: React.FC = () => {
           neighbors[ni].z = agents[j].z;
           ni += 1;
         }
+        // Include any nearby external non-suppressed traffic in obstacle array
+        for (const tid in liveTrafficPositions) {
+          if (ni >= neighbors.length) break;
+          const tr = liveTrafficPositions[tid];
+          if ((tr.x - a.x) * (tr.x - a.x) + (tr.z - a.z) * (tr.z - a.z) < 625) {
+            neighbors[ni].x = tr.x;
+            neighbors[ni].z = tr.z;
+            ni += 1;
+          }
+        }
 
+        const personality = RING_SOCIETY_RIDERS[a.riderId];
         computeAiControl({
           track,
           difficulty: diffCfg,
+          personality,
           agentIndex: i,
           currentWaypointIndex: a.wpIdx,
           x: a.x,
@@ -327,10 +403,48 @@ export const RaceWorld: React.FC = () => {
           surface: surf,
         });
 
-        a.x += Math.sin(a.dyn.yaw) * a.dyn.speed * dt;
-        a.z += Math.cos(a.dyn.yaw) * a.dyn.speed * dt;
+        const stepVel = computeWorldVelocityXZ(a.dyn.yaw, a.dyn.speed, a.dyn.lateralSpeed);
+        a.x += stepVel.vx * dt;
+        a.z += stepVel.vz * dt;
 
-        // Sanity/stuck recovery back to nearest track waypoint (never teleports ahead)
+        // Physical player-to-AI contact separation & impact feedback
+        const dxp = a.x - px;
+        const dzp = a.z - pz;
+        const dPlayer = Math.hypot(dxp, dzp);
+        if (dPlayer > 0.01 && dPlayer < 1.55 && state === 'RACING') {
+          const push = (1.55 - dPlayer) * 0.65;
+          const nx = dxp / dPlayer;
+          const nz = dzp / dPlayer;
+          a.x += nx * push;
+          a.z += nz * push;
+          const relImpact = Math.abs(a.dyn.speed - pspeed) + 3.5;
+          const colOutcome = evaluateVehicleCollision({
+            impactSpeedMs: relImpact,
+            vehicleKind: vehicleCfg.kind,
+            massKg: vehicleCfg.massKg,
+            targetKind: 'vehicle',
+            surfaceId: surf.id,
+          });
+          if (colOutcome.severity !== 'none') {
+            a.dyn.speed *= Math.max(0.45, colOutcome.speedRetention);
+            a.dyn.instabilityTimer = Math.max(a.dyn.instabilityTimer, colOutcome.instabilitySec * 0.6);
+            liveVehicleTransform.cameraShake = Math.max(
+              liveVehicleTransform.cameraShake,
+              colOutcome.shakeIntensity * 0.75
+            );
+            audioManager.playCollisionSeverity(colOutcome.severity, true);
+            if (colOutcome.particleCount > 0) {
+              emitVehicleParticles({
+                x: (a.x + px) * 0.5,
+                y: 0.55,
+                z: (a.z + pz) * 0.5,
+                kind: 'sparks',
+                count: Math.min(8, colOutcome.particleCount),
+              });
+            }
+          }
+        }
+
         if (!Number.isFinite(a.x) || !Number.isFinite(a.z) || Math.abs(a.dyn.speed) < 0.7) {
           a.stuckTimer += dt;
           if (a.stuckTimer >= 2.2) {
@@ -348,7 +462,6 @@ export const RaceWorld: React.FC = () => {
           a.stuckTimer = 0;
         }
 
-        // AI swept checkpoint & lap detection
         const cp = track.checkpoints[a.nextCpIdx];
         if (cp && didCrossCheckpoint(a.prevX, a.prevZ, a.x, a.z, cp.x, cp.z, cp.radius)) {
           a.lastCpIdx = a.nextCpIdx;
@@ -367,7 +480,6 @@ export const RaceWorld: React.FC = () => {
         }
       }
 
-      // Sync AI mesh transforms (zero extra shadow casters on distant opponents)
       if (a.meshRef.current) {
         a.meshRef.current.position.set(a.x, 0.56, a.z);
         a.meshRef.current.rotation.y = a.dyn.yaw;
@@ -376,6 +488,7 @@ export const RaceWorld: React.FC = () => {
         a.bodyTiltRef.current.rotation.z = a.dyn.leanAngle;
         a.bodyTiltRef.current.rotation.x = a.dyn.pitchAngle;
       }
+      if (a.steerPivotRef.current) a.steerPivotRef.current.rotation.y = a.dyn.steerAngle;
       if (a.frontWheelRef.current) a.frontWheelRef.current.rotation.x = a.dyn.wheelSpin;
       if (a.rearWheelRef.current) a.rearWheelRef.current.rotation.x = a.dyn.wheelSpin;
     }
@@ -429,6 +542,7 @@ export const RaceWorld: React.FC = () => {
       rank: 1,
       finished: p.finished,
       finishTimeMs: p.finishTimeMs,
+      bestLapMs: p.bestLapMs,
       wrongWay: p.wrongWay,
       stuckTimer: 0,
       recoveryCount: 0,
@@ -442,7 +556,6 @@ export const RaceWorld: React.FC = () => {
 
     const playerSnap = snaps.find((s) => s.isPlayer)!;
 
-    // Single bounded spatial pass-by audio for the closest AI opponent
     let nearestDist = Infinity;
     let nearestSpeedKmh = 0;
     for (let i = 0; i < agents.length; i++) {
@@ -467,6 +580,7 @@ export const RaceWorld: React.FC = () => {
         raceMode: def.raceMode,
         difficulty: store.selectedDifficulty,
         elapsedMs: p.finishTimeMs ?? elapsedMs,
+        bestLapMs: p.bestLapMs,
         rank: playerSnap.rank,
         firstCompletionXp: def.rewards.firstCompletionXp,
         firstWinXp: def.rewards.firstWinXp,
@@ -482,17 +596,20 @@ export const RaceWorld: React.FC = () => {
         difficulty: store.selectedDifficulty,
         playerRank: playerSnap.rank,
         playerTimeMs: p.finishTimeMs ?? elapsedMs,
+        bestLapMs: p.bestLapMs,
         isNewBest: rewardRes.isNewBest,
         previousBestMs: rewardRes.previousBestMs,
         xpEarned: rewardRes.xpEarned,
         rewardLabels: rewardRes.rewardLabels,
+        newlyUnlockedRaces: rewardRes.newlyUnlockedRaces,
+        clubRankTitle: rewardRes.clubRankTitle,
         standings: snaps,
         recordKey: rewardRes.recordKey,
       });
       return;
     }
 
-    // 5. Throttled 5 Hz HUD snapshot sync (zero per-frame React state updates)
+    // 5. Throttled 5 Hz HUD snapshot sync
     hudSyncTimerRef.current += dt;
     if (hudSyncTimerRef.current >= 0.2) {
       hudSyncTimerRef.current = 0;
@@ -502,6 +619,8 @@ export const RaceWorld: React.FC = () => {
         playerLap: playerSnap.lap,
         playerNextCheckpoint: p.nextCpIdx + 1,
         playerWrongWay: p.wrongWay,
+        playerSlipstream: slipstream,
+        missedCheckpointHint: p.missedCheckpointHint,
         participants: snaps,
       });
     }
@@ -517,54 +636,128 @@ export const RaceWorld: React.FC = () => {
     };
   }, [isVisible]);
 
+  const activeDef = activeRaceId ? COMPETITIVE_RACES.find((r) => r.id === activeRaceId) : null;
+  const activeTrack = activeDef ? RACE_TRACKS[activeDef.trackId] : null;
+  const cpIdx = Math.max(0, playerNextCpHud - 1);
+  const currentCp = activeTrack ? activeTrack.checkpoints[cpIdx] : null;
+  const nextPreviewCp =
+    activeTrack && cpIdx + 1 < activeTrack.checkpoints.length
+      ? activeTrack.checkpoints[cpIdx + 1]
+      : null;
+  const isFinalFinishCp =
+    Boolean(currentCp?.isFinishLine) && activeDef ? playerLapHud >= activeDef.lapCount : false;
+
+  const gateYaw = useMemo(() => {
+    if (!currentCp) return 0;
+    return Math.atan2(currentCp.dirX, currentCp.dirZ);
+  }, [currentCp]);
+
+  const showNightBeam = period === 'night' || Boolean(activeDef?.forceNightMode);
+
   if (!isVisible) return null;
 
   return (
     <group name="competitive-race-ai-world">
-      {AI_OPPONENT_PRESETS.map((preset, i) => (
-        <group key={preset.id} ref={meshRefs[i]} position={[0, -50, 0]}>
-          <group ref={tiltRefs[i]} position={[0, -0.56, 0]}>
-            {/* Lightweight shared-silhouette opponent motorcycle (low draw overhead) */}
-            <group ref={rwRefs[i]} position={[0, 0.33, -0.68]}>
-              <mesh rotation={[0, 0, Math.PI / 2]}>
-                <cylinderGeometry args={[0.33, 0.33, 0.14, 12]} />
-                <meshStandardMaterial color="#1f2328" roughness={0.85} />
-              </mesh>
-            </group>
-            <group ref={fwRefs[i]} position={[0, 0.33, 0.68]}>
-              <mesh rotation={[0, 0, Math.PI / 2]}>
-                <cylinderGeometry args={[0.33, 0.33, 0.12, 12]} />
-                <meshStandardMaterial color="#1f2328" roughness={0.85} />
-              </mesh>
-            </group>
-            <mesh position={[0, 0.42, -0.02]}>
-              <boxGeometry args={[0.28, 0.34, 0.76]} />
-              <meshStandardMaterial color="#2d3238" roughness={0.55} />
-            </mesh>
-            <mesh position={[0, 0.74, 0.12]}>
-              <boxGeometry args={[0.34, 0.26, 0.56]} />
-              <meshStandardMaterial color={preset.accentColor} metalness={0.35} roughness={0.35} />
-            </mesh>
-            <mesh position={[0, 0.64, -0.34]}>
-              <boxGeometry args={[0.28, 0.14, 0.62]} />
-              <meshStandardMaterial color="#1d2024" roughness={0.85} />
-            </mesh>
-            <mesh position={[0, 0.62, -0.89]}>
-              <boxGeometry args={[0.16, 0.08, 0.04]} />
-              <meshStandardMaterial color="#ff3b30" emissive="#d92118" emissiveIntensity={0.9} />
-            </mesh>
-            {/* Opponent Rider + Colored Helmet */}
-            <mesh position={[0, 1.02, -0.14]} rotation={[0.28, 0, 0]}>
-              <boxGeometry args={[0.36, 0.5, 0.22]} />
-              <meshStandardMaterial color={preset.accentColor} roughness={0.75} />
-            </mesh>
-            <mesh position={[0, 1.42, -0.04]}>
-              <sphereGeometry args={[0.17, 10, 10]} />
-              <meshStandardMaterial color="#f8fafc" roughness={0.35} metalness={0.25} />
-            </mesh>
-          </group>
+      {/* Visible 3D Active Checkpoint Gate / Finish Arch */}
+      {currentCp && (raceState === 'COUNTDOWN' || raceState === 'RACING') && (
+        <group position={[currentCp.x, 0, currentCp.z]} rotation={[0, gateYaw, 0]}>
+          {/* Ground ring */}
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.06, 0]}>
+            <ringGeometry args={[currentCp.radius * 0.55, currentCp.radius * 0.65, 32]} />
+            <meshBasicMaterial
+              color={isFinalFinishCp ? '#f59e0b' : '#22c55e'}
+              transparent
+              opacity={0.72}
+              side={2}
+            />
+          </mesh>
+          {/* Twin Pylons & Overhead Gate Beam */}
+          <mesh position={[-4.5, 2.2, 0]}>
+            <cylinderGeometry args={[0.16, 0.22, 4.4, 8]} />
+            <meshStandardMaterial
+              color={isFinalFinishCp ? '#f59e0b' : '#22c55e'}
+              emissive={isFinalFinishCp ? '#d97706' : '#16a34a'}
+              emissiveIntensity={0.9}
+            />
+          </mesh>
+          <mesh position={[4.5, 2.2, 0]}>
+            <cylinderGeometry args={[0.16, 0.22, 4.4, 8]} />
+            <meshStandardMaterial
+              color={isFinalFinishCp ? '#f59e0b' : '#22c55e'}
+              emissive={isFinalFinishCp ? '#d97706' : '#16a34a'}
+              emissiveIntensity={0.9}
+            />
+          </mesh>
+          <mesh position={[0, 4.3, 0]}>
+            <boxGeometry args={[9.4, 0.55, 0.35]} />
+            <meshStandardMaterial
+              color={isFinalFinishCp ? '#18181b' : '#14532d'}
+              emissive={isFinalFinishCp ? '#b45309' : '#15803d'}
+              emissiveIntensity={0.65}
+            />
+          </mesh>
         </group>
-      ))}
+      )}
+
+      {/* Next-Checkpoint Look-Ahead Guide Marker */}
+      {nextPreviewCp && (raceState === 'COUNTDOWN' || raceState === 'RACING') && (
+        <mesh position={[nextPreviewCp.x, 3.0, nextPreviewCp.z]}>
+          <octahedronGeometry args={[0.65, 0]} />
+          <meshStandardMaterial color="#f59e0b" emissive="#d97706" emissiveIntensity={0.9} transparent opacity={0.7} />
+        </mesh>
+      )}
+
+      {/* 3 AI Opponent Motorcycles (real GLB bikes + seated riders) */}
+      {(activeDef?.opponentIds ?? ['aarav', 'riya', 'vikram']).map((riderId, i) => {
+        const rider = RING_SOCIETY_RIDERS[riderId];
+        const isSportRace =
+          activeRaceId === 'race_highway_sprint' ||
+          activeRaceId === 'race_midnight_odyssey' ||
+          activeRaceId === 'race_odyssey_gp';
+        const bikeAssetId =
+          isSportRace || i === 1 ? 'vehicle.motorcycle.sports_bike' : 'vehicle.motorcycle.gec_rider';
+        const bikeAsset = getCampusAsset(bikeAssetId);
+        const motoFallback = (
+          <MotorcycleMesh
+            accentColor={rider.accentColor}
+            isDriven={false}
+            wheelRadius={0.33}
+            frontWheelRef={fwRefs[i]}
+            rearWheelRef={rwRefs[i]}
+            steerPivotRef={steerRefs[i]}
+            tiltGroupRef={tiltRefs[i]}
+          />
+        );
+        return (
+          <group key={`ai_${riderId}_${i}`} ref={meshRefs[i]} position={[0, -50, 0]}>
+            {useHighDetailVehicleGlb && bikeAsset?.modelUrl ? (
+              <MotorcycleGltfView
+                url={bikeAsset.modelUrl}
+                fallback={motoFallback}
+                tiltGroupRef={tiltRefs[i]}
+                steerPivotRef={steerRefs[i]}
+                frontWheelRef={fwRefs[i]}
+                rearWheelRef={rwRefs[i]}
+                isDriven={false}
+                animateWheels
+                showRider
+                lightweightRider
+                riderAccentColor={rider.accentColor}
+                scale={bikeAsset.transform.scale?.[0] ?? 0.78}
+                yOffset={bikeAsset.transform.position[1]}
+              />
+            ) : (
+              motoFallback
+            )}
+            {showNightBeam && (
+              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.48, 5.2]}>
+                <coneGeometry args={[2.2, 8.5, 10, 1, true]} />
+                <meshBasicMaterial color="#fff3c4" transparent opacity={0.14} depthWrite={false} side={2} />
+              </mesh>
+            )}
+          </group>
+        );
+      })}
     </group>
   );
 };

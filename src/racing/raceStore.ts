@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 import { gameEvents } from '../events/gameEvents';
+import { formatCampusTime, liveCampusClock } from '../simulation/campusClock';
+import { useGameStore } from '../state/gameStore';
 import {
-  AI_OPPONENT_PRESETS,
   COMPETITIVE_RACES,
   RACE_TRACKS,
 } from './raceTracks';
+import { RING_SOCIETY_RIDERS } from './ringSociety';
 import {
   CompetitiveRaceState,
   makeVersionedRecordKey,
@@ -33,8 +35,9 @@ export function canTransitionRaceState(
 /**
  * Mutable runtime bridge (zero React re-renders per frame) for:
  * - Countdown freeze / grid warp signals in VehicleController
+ * - Slipstream drafting boost in VehicleController
+ * - Cinematic intro / finish camera sweeps in CameraController
  * - Lightweight NPC ring-road yielding during active races
- * - F2 DEV-ONLY racing diagnostics panel & visualizers
  */
 export const liveRaceRuntime = {
   active: false,
@@ -42,7 +45,11 @@ export const liveRaceRuntime = {
   freezePlayerVehicle: false,
   pendingPlayerGridPos: null as { x: number; y: number; z: number; yaw: number } | null,
   activeRaceId: null as string | null,
+  forceNightMode: false,
   elapsedMs: 0,
+  playerSlipstream: 0,
+  introCinematicActive: false,
+  finishCinematicActive: false,
   participants: [] as RaceParticipantSnapshot[],
 };
 
@@ -52,16 +59,21 @@ export interface RaceFinishSummary {
   difficulty: RaceDifficulty;
   playerRank: number;
   playerTimeMs: number;
+  bestLapMs: number | null;
   isNewBest: boolean;
   previousBestMs: number | null;
   xpEarned: number;
   rewardLabels: string[];
+  newlyUnlockedRaces: string[];
+  clubRankTitle: string;
   standings: RaceParticipantSnapshot[];
   recordKey: string;
 }
 
 interface CompetitiveRaceStoreState {
   raceState: CompetitiveRaceState;
+  isSelectionOpen: boolean;
+  activeHubId: string | null;
   activeRaceId: string | null;
   selectedDifficulty: RaceDifficulty;
   countdownSec: number;
@@ -72,22 +84,30 @@ interface CompetitiveRaceStoreState {
   playerNextCheckpoint: number;
   playerTotalCheckpoints: number;
   playerWrongWay: boolean;
+  playerSlipstream: number;
+  missedCheckpointHint: boolean;
   cancelReason: string | null;
   participants: RaceParticipantSnapshot[];
   finishSummary: RaceFinishSummary | null;
+  previousTotalMinutesBeforeNightRace: number | null;
 
+  openSelection: (hubId: string) => void;
+  closeSelection: () => void;
   setDifficulty: (d: RaceDifficulty) => void;
   transitionTo: (next: CompetitiveRaceState) => boolean;
   prepareRace: (raceId: string, difficulty?: RaceDifficulty) => boolean;
   beginCountdown: () => boolean;
   setCountdownSec: (sec: number) => void;
   beginRacing: () => boolean;
+  skipIntroCinematic: () => void;
   syncHudSnapshot: (params: {
     elapsedMs: number;
     playerRank: number;
     playerLap: number;
     playerNextCheckpoint: number;
     playerWrongWay: boolean;
+    playerSlipstream: number;
+    missedCheckpointHint: boolean;
     participants: RaceParticipantSnapshot[];
   }) => void;
   finishRace: (summary: RaceFinishSummary) => boolean;
@@ -99,17 +119,18 @@ function buildInitialParticipants(raceId: string): RaceParticipantSnapshot[] {
   const def = COMPETITIVE_RACES.find((r) => r.id === raceId);
   const track = def ? RACE_TRACKS[def.trackId] : RACE_TRACKS.ring_road_ccw;
   const grid = track.startingGrid;
+  const oppIds = def?.opponentIds ?? ['aarav', 'riya', 'vikram'];
 
   const list: RaceParticipantSnapshot[] = [];
-  // 3 AI opponents on slots 0..2, player on slot 3 (rewarding overtakes from the back!)
   for (let i = 0; i < (def?.opponentCount ?? 3); i++) {
-    const preset = AI_OPPONENT_PRESETS[i];
+    const riderId = oppIds[i % oppIds.length];
+    const rider = RING_SOCIETY_RIDERS[riderId];
     const slot = grid[i % grid.length];
     list.push({
-      id: preset.id,
-      name: preset.name,
+      id: `ai_${rider.id}_${i}`,
+      name: rider.name,
       isPlayer: false,
-      accentColor: preset.accentColor,
+      accentColor: rider.accentColor,
       x: slot.x,
       z: slot.z,
       yaw: slot.yaw,
@@ -122,6 +143,7 @@ function buildInitialParticipants(raceId: string): RaceParticipantSnapshot[] {
       rank: i + 1,
       finished: false,
       finishTimeMs: null,
+      bestLapMs: null,
       wrongWay: false,
       stuckTimer: 0,
       recoveryCount: 0,
@@ -149,6 +171,7 @@ function buildInitialParticipants(raceId: string): RaceParticipantSnapshot[] {
     rank: list.length + 1,
     finished: false,
     finishTimeMs: null,
+    bestLapMs: null,
     wrongWay: false,
     stuckTimer: 0,
     recoveryCount: 0,
@@ -160,8 +183,17 @@ function buildInitialParticipants(raceId: string): RaceParticipantSnapshot[] {
   return list;
 }
 
+function restoreClockIfNeeded(prevMinutes: number | null): void {
+  if (prevMinutes !== null) {
+    liveCampusClock.totalMinutes = prevMinutes;
+    useGameStore.getState().setClockDisplay(formatCampusTime(prevMinutes));
+  }
+}
+
 export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
   raceState: 'AVAILABLE',
+  isSelectionOpen: false,
+  activeHubId: null,
   activeRaceId: null,
   selectedDifficulty: 'normal',
   countdownSec: 3,
@@ -172,9 +204,15 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
   playerNextCheckpoint: 1,
   playerTotalCheckpoints: 6,
   playerWrongWay: false,
+  playerSlipstream: 0,
+  missedCheckpointHint: false,
   cancelReason: null,
   participants: [],
   finishSummary: null,
+  previousTotalMinutesBeforeNightRace: null,
+
+  openSelection: (hubId) => set({ isSelectionOpen: true, activeHubId: hubId }),
+  closeSelection: () => set({ isSelectionOpen: false }),
 
   setDifficulty: (selectedDifficulty) => set({ selectedDifficulty }),
 
@@ -197,11 +235,27 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
     const participants = buildInitialParticipants(raceId);
     const pSlot = track.startingGrid[Math.min(3, track.startingGrid.length - 1)];
 
+    let prevMinutes = get().previousTotalMinutesBeforeNightRace;
+    if (def.forceNightMode) {
+      if (prevMinutes === null) {
+        prevMinutes = liveCampusClock.totalMinutes;
+      }
+      liveCampusClock.totalMinutes = 23 * 60;
+      useGameStore.getState().setClockDisplay(formatCampusTime(23 * 60));
+    } else if (prevMinutes !== null) {
+      restoreClockIfNeeded(prevMinutes);
+      prevMinutes = null;
+    }
+
     liveRaceRuntime.active = true;
     liveRaceRuntime.isCountdown = true;
     liveRaceRuntime.freezePlayerVehicle = true;
     liveRaceRuntime.activeRaceId = raceId;
+    liveRaceRuntime.forceNightMode = Boolean(def.forceNightMode);
     liveRaceRuntime.elapsedMs = 0;
+    liveRaceRuntime.playerSlipstream = 0;
+    liveRaceRuntime.introCinematicActive = true;
+    liveRaceRuntime.finishCinematicActive = false;
     liveRaceRuntime.participants = participants;
     liveRaceRuntime.pendingPlayerGridPos = {
       x: pSlot.x,
@@ -211,6 +265,7 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
     };
 
     set({
+      isSelectionOpen: false,
       raceState: 'PREPARING',
       activeRaceId: raceId,
       selectedDifficulty: diff,
@@ -222,9 +277,12 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
       playerNextCheckpoint: 1,
       playerTotalCheckpoints: track.checkpoints.length,
       playerWrongWay: false,
+      playerSlipstream: 0,
+      missedCheckpointHint: false,
       cancelReason: null,
       participants,
       finishSummary: null,
+      previousTotalMinutesBeforeNightRace: prevMinutes,
     });
     return true;
   },
@@ -243,8 +301,13 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
     if (!canTransitionRaceState(get().raceState, 'RACING')) return false;
     liveRaceRuntime.isCountdown = false;
     liveRaceRuntime.freezePlayerVehicle = false;
+    liveRaceRuntime.introCinematicActive = false;
     set({ raceState: 'RACING', countdownSec: 0 });
     return true;
+  },
+
+  skipIntroCinematic: () => {
+    liveRaceRuntime.introCinematicActive = false;
   },
 
   syncHudSnapshot: (params) => {
@@ -254,6 +317,8 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
       playerLap: params.playerLap,
       playerNextCheckpoint: params.playerNextCheckpoint,
       playerWrongWay: params.playerWrongWay,
+      playerSlipstream: params.playerSlipstream,
+      missedCheckpointHint: params.missedCheckpointHint,
       participants: params.participants,
     });
   },
@@ -262,11 +327,16 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
     if (!canTransitionRaceState(get().raceState, 'FINISHED')) return false;
     liveRaceRuntime.freezePlayerVehicle = false;
     liveRaceRuntime.isCountdown = false;
+    liveRaceRuntime.introCinematicActive = false;
+    liveRaceRuntime.finishCinematicActive = true;
+    liveRaceRuntime.playerSlipstream = 0;
     set({
       raceState: 'FINISHED',
       finishSummary: summary,
       elapsedMs: summary.playerTimeMs,
       playerRank: summary.playerRank,
+      playerSlipstream: 0,
+      missedCheckpointHint: false,
       participants: summary.standings,
     });
     gameEvents.emit('RACE_COMPLETED', summary.raceId, {
@@ -278,12 +348,17 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
   },
 
   cancelRace: (reason) => {
+    restoreClockIfNeeded(get().previousTotalMinutesBeforeNightRace);
     liveRaceRuntime.active = false;
     liveRaceRuntime.isCountdown = false;
     liveRaceRuntime.freezePlayerVehicle = false;
     liveRaceRuntime.pendingPlayerGridPos = null;
     liveRaceRuntime.activeRaceId = null;
+    liveRaceRuntime.forceNightMode = false;
     liveRaceRuntime.elapsedMs = 0;
+    liveRaceRuntime.playerSlipstream = 0;
+    liveRaceRuntime.introCinematicActive = false;
+    liveRaceRuntime.finishCinematicActive = false;
     liveRaceRuntime.participants = [];
 
     set({
@@ -292,19 +367,27 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
       countdownSec: 3,
       elapsedMs: 0,
       playerWrongWay: false,
+      playerSlipstream: 0,
+      missedCheckpointHint: false,
       cancelReason: reason ?? null,
       participants: [],
       finishSummary: null,
+      previousTotalMinutesBeforeNightRace: null,
     });
   },
 
   returnToCampus: () => {
+    restoreClockIfNeeded(get().previousTotalMinutesBeforeNightRace);
     liveRaceRuntime.active = false;
     liveRaceRuntime.isCountdown = false;
     liveRaceRuntime.freezePlayerVehicle = false;
     liveRaceRuntime.pendingPlayerGridPos = null;
     liveRaceRuntime.activeRaceId = null;
+    liveRaceRuntime.forceNightMode = false;
     liveRaceRuntime.elapsedMs = 0;
+    liveRaceRuntime.playerSlipstream = 0;
+    liveRaceRuntime.introCinematicActive = false;
+    liveRaceRuntime.finishCinematicActive = false;
     liveRaceRuntime.participants = [];
 
     set({
@@ -313,9 +396,12 @@ export const useRaceStore = create<CompetitiveRaceStoreState>((set, get) => ({
       countdownSec: 3,
       elapsedMs: 0,
       playerWrongWay: false,
+      playerSlipstream: 0,
+      missedCheckpointHint: false,
       cancelReason: null,
       participants: [],
       finishSummary: null,
+      previousTotalMinutesBeforeNightRace: null,
     });
   },
 }));
