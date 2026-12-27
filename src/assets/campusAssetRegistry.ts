@@ -160,7 +160,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/huffy_del_lusso.glb',
-    transform: { position: [0, 0.125, 0], scale: [0.0095, 0.0095, 0.0095] },
+    transform: { position: [0, 0.01, 0], scale: [0.0095, 0.0095, 0.0095] },
     notes: 'Original unmodified Huffy Del Lusso GLB (cm-scale 0.0095).',
   },
   'vehicle.car.gec_hatch': {

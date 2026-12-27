@@ -1,5 +1,6 @@
 import {
   AiDifficultyProfile,
+  AiPersonalityProfile,
   RaceParticipantSnapshot,
   RaceTrackDefinition,
 } from './raceTypes';
@@ -90,12 +91,15 @@ export function computeTotalProgress(
 ): { segmentProgress: number; totalProgress: number } {
   const count = track.checkpoints.length;
   const nextCp = track.checkpoints[nextCheckpointIndex];
-  const prevCp = track.checkpoints[(nextCheckpointIndex - 1 + count) % count];
-  if (!nextCp || !prevCp) {
+  const prevRef =
+    track.isPointToPoint && nextCheckpointIndex === 0
+      ? track.startingGrid[0]
+      : track.checkpoints[(nextCheckpointIndex - 1 + count) % count];
+  if (!nextCp || !prevRef) {
     return { segmentProgress: 0, totalProgress: Math.max(0, (lap - 1) * count) };
   }
 
-  const segLen = Math.max(1, Math.hypot(nextCp.x - prevCp.x, nextCp.z - prevCp.z));
+  const segLen = Math.max(1, Math.hypot(nextCp.x - prevRef.x, nextCp.z - prevRef.z));
   const distToNext = Math.hypot(nextCp.x - x, nextCp.z - z);
   const segmentProgress = Math.max(0, Math.min(0.999, 1 - distToNext / segLen));
 
@@ -158,6 +162,7 @@ export function findNearestWaypointIndex(
 export function computeAiControl(params: {
   track: RaceTrackDefinition;
   difficulty: AiDifficultyProfile;
+  personality?: AiPersonalityProfile;
   agentIndex: number;
   currentWaypointIndex: number;
   x: number;
@@ -172,6 +177,7 @@ export function computeAiControl(params: {
   const {
     track,
     difficulty,
+    personality,
     agentIndex,
     x,
     z,
@@ -185,46 +191,71 @@ export function computeAiControl(params: {
   const wps = track.waypoints;
   const count = wps.length;
 
-  let wpIdx = params.currentWaypointIndex % count;
-  if (wpIdx < 0) wpIdx += count;
-
-  // Advance waypoint when sufficiently close
-  const curWp = wps[wpIdx];
-  if (Math.hypot(curWp.x - x, curWp.z - z) < Math.max(5.5, difficulty.lookAheadDist * 0.55)) {
-    wpIdx = (wpIdx + 1) % count;
+  let wpIdx = params.currentWaypointIndex;
+  if (track.isPointToPoint) {
+    wpIdx = Math.max(0, Math.min(count - 1, wpIdx));
+  } else {
+    wpIdx = ((wpIdx % count) + count) % count;
   }
 
-  // Pick a look-ahead target 1..2 waypoints ahead for smoother racing lines
-  const targetWp = wps[(wpIdx + 1) % count];
-  const cornerAheadWp = wps[(wpIdx + 2) % count];
+  // Advance waypoint when within turn-in distance
+  let curWp = wps[wpIdx];
+  const switchDist = Math.max(6.5, difficulty.lookAheadDist * 0.75);
+  if (Math.hypot(curWp.x - x, curWp.z - z) < switchDist) {
+    wpIdx = track.isPointToPoint ? Math.min(count - 1, wpIdx + 1) : (wpIdx + 1) % count;
+    curWp = wps[wpIdx];
+  }
 
-  // Subtle deterministic lane preference + occasional mistake weave (no Math.random per frame)
+  // Use upcoming waypoints for corner speed look-ahead while steering toward curWp
+  const prevIdx = track.isPointToPoint ? Math.max(0, wpIdx - 1) : (wpIdx - 1 + count) % count;
+  const nextIdx1 = track.isPointToPoint ? Math.min(count - 1, wpIdx + 1) : (wpIdx + 1) % count;
+  const nextIdx2 = track.isPointToPoint ? Math.min(count - 1, wpIdx + 2) : (wpIdx + 2) % count;
+  const prevWp = wps[prevIdx];
+  const targetWp = wps[nextIdx1];
+  const cornerAheadWp = wps[nextIdx2];
+
+  const cornerAggression = personality?.cornerAggression ?? 1.0;
+  const accelFocus = personality?.accelFocus ?? 1.0;
+  const lineDiscipline = personality?.lineDiscipline ?? 0.85;
+  const consistency = personality?.consistency ?? 0.85;
+
+  // Subtle deterministic lane preference + personality-scaled mistake weave
   const laneBase = (agentIndex - 1) * 1.15;
   const mistakeWave =
     difficulty.mistakeRate *
+    (1.3 - consistency * 0.5) *
     Math.sin(elapsedSec * 0.85 + agentIndex * 2.1) *
     2.4;
-  const lateralOffset = (laneBase + mistakeWave) * (1.2 - difficulty.racingLineAccuracy * 0.6);
+  const lateralOffset =
+    (laneBase + mistakeWave) * (1.25 - difficulty.racingLineAccuracy * lineDiscipline * 0.65);
 
   const fwdX = Math.sin(yaw);
   const fwdZ = Math.cos(yaw);
 
-  // Predict safe corner speed from upcoming two waypoints
-  const cornerMul = Math.min(curWp.recommendedSpeedMul, targetWp.recommendedSpeedMul, cornerAheadWp.recommendedSpeedMul);
+  // Predict safe corner speed from active and upcoming waypoints
+  const cornerMul = Math.min(
+    curWp.recommendedSpeedMul,
+    targetWp.recommendedSpeedMul,
+    cornerAheadWp.recommendedSpeedMul
+  );
   const targetSpeedMs = Math.max(
     4.5,
-    maxSpeedMs * Math.min(1.0, cornerMul * difficulty.cornerSpeedMul * difficulty.accelMul)
+    maxSpeedMs *
+      Math.min(
+        1.03,
+        cornerMul * difficulty.cornerSpeedMul * difficulty.accelMul * cornerAggression * (0.95 + accelFocus * 0.05)
+      )
   );
 
-  // Target point on racing line with slight lateral offset perpendicular to segment
-  const segDx = targetWp.x - curWp.x;
-  const segDz = targetWp.z - curWp.z;
+  // Target point on racing line with slight lateral offset perpendicular to incoming segment
+  const segDx = curWp.x - prevWp.x;
+  const segDz = curWp.z - prevWp.z;
   const segLen = Math.max(1, Math.hypot(segDx, segDz));
   const perpX = -segDz / segLen;
   const perpZ = segDx / segLen;
 
-  let aimX = targetWp.x + perpX * Math.max(-2.1, Math.min(2.1, lateralOffset));
-  let aimZ = targetWp.z + perpZ * Math.max(-2.1, Math.min(2.1, lateralOffset));
+  let aimX = curWp.x + perpX * Math.max(-2.1, Math.min(2.1, lateralOffset));
+  let aimZ = curWp.z + perpZ * Math.max(-2.1, Math.min(2.1, lateralOffset));
 
   // Lightweight collision avoidance against nearby riders
   let avoiding = false;
@@ -264,4 +295,35 @@ export function computeAiControl(params: {
   out.forward = !needsBrake && speedMs < targetSpeedMs + 0.6;
   out.aiState = avoiding ? 'avoiding' : needsBrake ? 'braking' : 'racing';
   return out;
+}
+
+/**
+ * Computes aerodynamic slipstream intensity (0..1) when drafting directly
+ * behind another rider at high speed (3.5m .. 14.5m ahead within ~18 deg cone).
+ */
+export function computeSlipstreamStrength(params: {
+  x: number;
+  z: number;
+  yaw: number;
+  speedMs: number;
+  others: ReadonlyArray<{ x: number; z: number }>;
+}): number {
+  const { x, z, yaw, speedMs, others } = params;
+  if (!Number.isFinite(speedMs) || speedMs < 9.5) return 0;
+  const fwdX = Math.sin(yaw);
+  const fwdZ = Math.cos(yaw);
+  let best = 0;
+
+  for (let i = 0; i < others.length; i++) {
+    const dx = others[i].x - x;
+    const dz = others[i].z - z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 3.5 || dist > 14.5) continue;
+    const align = (dx * fwdX + dz * fwdZ) / dist;
+    if (align < 0.92) continue;
+    const distFactor = 1 - Math.abs(dist - 7.5) / 7.5;
+    const strength = Math.max(0, Math.min(1, distFactor * ((align - 0.92) / 0.08)));
+    if (strength > best) best = strength;
+  }
+  return best;
 }

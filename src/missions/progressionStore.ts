@@ -7,6 +7,8 @@ import {
   RaceMode,
   VersionedRaceRecord,
 } from '../racing/raceTypes';
+import { COMPETITIVE_RACES } from '../racing/raceTracks';
+import { computeClubRank, evaluateRaceUnlock } from '../racing/ringSociety';
 import { VehicleKind } from '../vehicles/vehicleTypes';
 import {
   ACHIEVEMENTS,
@@ -30,6 +32,11 @@ interface PersistedSaveV1 {
   raceBestMs: Record<string, number>;
   raceBestPhysicsVersion: Record<string, number>;
   versionedRaceRecords: Record<string, VersionedRaceRecord>;
+  completedCompetitiveRaces: string[];
+  competitiveRaceWins: number;
+  lastRaceId: string | null;
+  lastRaceWon: boolean | null;
+  discoveredExternalLocations: string[];
 }
 
 const DEFAULT_SAVE: PersistedSaveV1 = {
@@ -38,6 +45,7 @@ const DEFAULT_SAVE: PersistedSaveV1 = {
   missionStatuses: {
     mission_first_day: 'ACTIVE',
     mission_explorer: 'ACTIVE',
+    mission_ring_society: 'ACTIVE',
   },
   completedObjectives: {},
   discoveredLandmarks: [],
@@ -46,6 +54,11 @@ const DEFAULT_SAVE: PersistedSaveV1 = {
   raceBestMs: {},
   raceBestPhysicsVersion: {},
   versionedRaceRecords: {},
+  completedCompetitiveRaces: [],
+  competitiveRaceWins: 0,
+  lastRaceId: null,
+  lastRaceWon: null,
+  discoveredExternalLocations: [],
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -86,6 +99,18 @@ export function parseProgressionSave(raw: string | null): PersistedSaveV1 {
       versionedRaceRecords: isPlainObject(parsed.versionedRaceRecords)
         ? (parsed.versionedRaceRecords as Record<string, VersionedRaceRecord>)
         : {},
+      completedCompetitiveRaces: Array.isArray(parsed.completedCompetitiveRaces)
+        ? Array.from(new Set(parsed.completedCompetitiveRaces.filter((v) => typeof v === 'string')))
+        : [],
+      competitiveRaceWins:
+        typeof parsed.competitiveRaceWins === 'number' && Number.isFinite(parsed.competitiveRaceWins)
+          ? Math.max(0, parsed.competitiveRaceWins)
+          : 0,
+      lastRaceId: typeof parsed.lastRaceId === 'string' ? parsed.lastRaceId : null,
+      lastRaceWon: typeof parsed.lastRaceWon === 'boolean' ? parsed.lastRaceWon : null,
+      discoveredExternalLocations: Array.isArray(parsed.discoveredExternalLocations)
+        ? Array.from(new Set(parsed.discoveredExternalLocations.filter((v) => typeof v === 'string')))
+        : [],
     };
   } catch {
     return DEFAULT_SAVE;
@@ -152,6 +177,7 @@ interface ProgressionState extends PersistedSaveV1 {
     raceMode: RaceMode;
     difficulty: RaceDifficulty;
     elapsedMs: number;
+    bestLapMs?: number | null;
     rank: number;
     firstCompletionXp: number;
     firstWinXp: number;
@@ -159,7 +185,16 @@ interface ProgressionState extends PersistedSaveV1 {
     repeatCompletionXp: number;
     categoryAwardKey: string;
     achievementId?: string;
-  }) => { isNewBest: boolean; previousBestMs: number | null; xpEarned: number; rewardLabels: string[]; recordKey: string };
+  }) => {
+    isNewBest: boolean;
+    previousBestMs: number | null;
+    xpEarned: number;
+    rewardLabels: string[];
+    recordKey: string;
+    newlyUnlockedRaces: string[];
+    clubRankTitle: string;
+  };
+  discoverExternalLocation: (locId: string, label: string) => void;
 
   handleGameEvent: (event: GameEvent) => void;
   resetAllProgress: () => void;
@@ -182,6 +217,11 @@ function persist(s: ProgressionState): void {
     raceBestMs: s.raceBestMs,
     raceBestPhysicsVersion: s.raceBestPhysicsVersion,
     versionedRaceRecords: s.versionedRaceRecords,
+    completedCompetitiveRaces: s.completedCompetitiveRaces,
+    competitiveRaceWins: s.competitiveRaceWins,
+    lastRaceId: s.lastRaceId,
+    lastRaceWon: s.lastRaceWon,
+    discoveredExternalLocations: s.discoveredExternalLocations,
   });
 }
 
@@ -315,6 +355,8 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
         xpEarned: 0,
         rewardLabels: ['Benchmark isolated — no XP/record saved'],
         recordKey,
+        newlyUnlockedRaces: [],
+        clubRankTitle: computeClubRank(s.completedCompetitiveRaces, s.competitiveRaceWins).title,
       };
     }
 
@@ -355,7 +397,31 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       }
     }
 
-    const nextRecords = isNewBest
+    const prevCompleted = s.completedCompetitiveRaces;
+    const completedCompetitiveRaces = prevCompleted.includes(params.raceId)
+      ? prevCompleted
+      : [...prevCompleted, params.raceId];
+    const competitiveRaceWins = s.competitiveRaceWins + (params.rank === 1 ? 1 : 0);
+
+    const newlyUnlockedRaces: string[] = [];
+    for (const cr of COMPETITIVE_RACES) {
+      if (!cr.enabled) continue;
+      const wasUnlocked = evaluateRaceUnlock(cr, prevCompleted).unlocked;
+      const nowUnlocked = evaluateRaceUnlock(cr, completedCompetitiveRaces).unlocked;
+      if (!wasUnlocked && nowUnlocked) {
+        newlyUnlockedRaces.push(cr.name);
+        rewardLabels.push(`Unlocked: ${cr.name}`);
+      }
+    }
+
+    const clubRankTitle = computeClubRank(completedCompetitiveRaces, competitiveRaceWins).title;
+
+    const nextBestLap =
+      params.bestLapMs && (!existing?.bestLapMs || params.bestLapMs < existing.bestLapMs)
+        ? params.bestLapMs
+        : existing?.bestLapMs ?? params.bestLapMs ?? null;
+
+    const nextRecords = isNewBest || !existing
       ? {
           ...s.versionedRaceRecords,
           [recordKey]: {
@@ -366,11 +432,22 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
             physicsVersion: params.physicsVersion,
             raceMode: params.raceMode,
             difficulty: params.difficulty,
-            bestMs: params.elapsedMs,
+            bestMs: isNewBest ? params.elapsedMs : existing?.bestMs ?? params.elapsedMs,
+            bestLapMs: nextBestLap,
+            wins: (existing?.wins ?? 0) + (params.rank === 1 ? 1 : 0),
+            attempts: (existing?.attempts ?? 0) + 1,
             updatedAtIso: new Date().toISOString(),
           },
         }
-      : s.versionedRaceRecords;
+      : {
+          ...s.versionedRaceRecords,
+          [recordKey]: {
+            ...existing,
+            bestLapMs: nextBestLap,
+            wins: (existing.wins ?? 0) + (params.rank === 1 ? 1 : 0),
+            attempts: (existing.attempts ?? 0) + 1,
+          },
+        };
 
     const xp = s.xp + xpEarned;
     const lvl = computeLevel(xp);
@@ -382,10 +459,46 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       awardedIds,
       unlockedAchievements,
       versionedRaceRecords: nextRecords,
+      completedCompetitiveRaces,
+      competitiveRaceWins,
+      lastRaceId: params.raceId,
+      lastRaceWon: params.rank === 1,
     });
     persist(get());
 
-    return { isNewBest, previousBestMs, xpEarned, rewardLabels, recordKey };
+    return {
+      isNewBest,
+      previousBestMs,
+      xpEarned,
+      rewardLabels,
+      recordKey,
+      newlyUnlockedRaces,
+      clubRankTitle,
+    };
+  },
+
+  discoverExternalLocation: (locId, label) => {
+    const state = get();
+    if (state.benchmarkIsolation) return;
+    if (state.discoveredExternalLocations.includes(locId)) return;
+    const nextLocs = [...state.discoveredExternalLocations, locId];
+    const awardKey = `ext_loc_${locId}`;
+    let xp = state.xp;
+    const awardedIds = [...state.awardedIds];
+    if (!awardedIds.includes(awardKey)) {
+      awardedIds.push(awardKey);
+      xp += 25;
+    }
+    const lvl = computeLevel(xp);
+    set({
+      xp,
+      level: lvl.level,
+      progressPct: lvl.progressPct,
+      awardedIds,
+      discoveredExternalLocations: nextLocs,
+    });
+    persist(get());
+    get().pushToast('landmark', 'AREA DISCOVERED', `+25 XP • ${label}`);
   },
 
   handleGameEvent: (event) => {
@@ -530,6 +643,11 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       raceBestMs: {},
       raceBestPhysicsVersion: {},
       versionedRaceRecords: {},
+      completedCompetitiveRaces: [],
+      competitiveRaceWins: 0,
+      lastRaceId: null,
+      lastRaceWon: null,
+      discoveredExternalLocations: [],
     };
     writeSave(fresh);
     set({

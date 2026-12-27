@@ -10,8 +10,8 @@ interface MotorcycleMeshProps {
   rearWheelRef: React.RefObject<THREE.Group>;
   steerPivotRef: React.RefObject<THREE.Group>;
   tiltGroupRef: React.RefObject<THREE.Group>;
-  riderRef: React.RefObject<THREE.Group>;
-  brakeLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
+  riderRef?: React.RefObject<THREE.Group>;
+  brakeLightMatRef?: React.RefObject<THREE.MeshStandardMaterial>;
 }
 
 /**

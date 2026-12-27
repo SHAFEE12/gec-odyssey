@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import { RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
@@ -24,7 +25,11 @@ import { liveNpcPositions } from '../npc/npcState';
 import { gameEvents } from '../events/gameEvents';
 import { useProgressionStore } from '../missions/progressionStore';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { getClubMemberDialogue, RING_SOCIETY_RIDERS } from '../racing/ringSociety';
+import { RiderCharacterId } from '../racing/raceTypes';
 import { useBadmintonStore } from '../sports/badmintonStore';
+import { multiplayerManager } from '../multiplayer/multiplayerManager';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { perfMonitor } from './perfMonitor';
 
 const FpsSampler: React.FC = () => {
@@ -150,6 +155,11 @@ export const GameEngine: React.FC = () => {
   const phase = useGameStore((s) => s.phase);
   const isMapOpen = useGameStore((s) => s.isMapOpen);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
+  const webglContextLost = useGameStore((s) => s.webglContextLost);
+  const webglRetryCount = useGameStore((s) => s.webglRetryCount);
+  const triggerWebglRetry = useGameStore((s) => s.triggerWebglRetry);
+  const returnToMenu = useGameStore((s) => s.returnToMenu);
   const masterVolume = useGameStore((s) => s.masterVolume);
   const sfxVolume = useGameStore((s) => s.sfxVolume);
   const ambienceVolume = useGameStore((s) => s.ambienceVolume);
@@ -175,6 +185,8 @@ export const GameEngine: React.FC = () => {
   const closeDialogue = useGameStore((s) => s.closeDialogue);
 
   const preset = QUALITY_PRESETS[graphicsQuality];
+  const effectiveShadows = lowMemoryMode ? false : preset.shadows;
+  const effectiveDpr: [number, number] = lowMemoryMode ? [0.75, 1] : preset.dpr;
   const targetPositionRef = useRef(new THREE.Vector3(...SPAWN_POINT));
   const cameraYawRef = useRef(0);
   const playerBodyRef = useRef<RapierRigidBody | null>(null);
@@ -204,6 +216,10 @@ export const GameEngine: React.FC = () => {
   useEffect(() => {
     inputManager.init({
       onPauseRequested: () => {
+        if (useRaceStore.getState().isSelectionOpen) {
+          useRaceStore.getState().closeSelection();
+          return;
+        }
         const prog = useProgressionStore.getState();
         if (prog.isJournalOpen) {
           prog.setJournalOpen(false);
@@ -284,6 +300,7 @@ export const GameEngine: React.FC = () => {
       onInteractRequested: () => {
         const state = useGameStore.getState();
         if (state.phase !== 'playing' || state.isMapOpen) return;
+        if (useRaceStore.getState().isSelectionOpen) return;
 
         // If conversing with an NPC, E closes dialogue cleanly
         if (state.activeDialogue) {
@@ -291,23 +308,80 @@ export const GameEngine: React.FC = () => {
           return;
         }
 
-        // If seated, E stands up safely
+        // If seated on furniture or riding as passenger, E exits safely
+        const isMp = useMultiplayerStore.getState().mode === 'multiplayer';
+        if (state.playerMode === 'PASSENGER' && isMp) {
+          multiplayerManager.sendVehicleDismountRequest();
+          return;
+        }
         if (state.sittingState) {
-          audioManager.playInteract();
-          standUp();
+          if (isMp) {
+            multiplayerManager.sendStandRequest();
+          } else {
+            audioManager.playInteract();
+            standUp();
+          }
           return;
         }
 
         const item = state.activeInteractable;
         if (!item) return;
 
+        if (item.actionType === 'race_hub') {
+          inputManager.exitPointerLock();
+          inputManager.reset();
+          audioManager.playInteract();
+          if (isMp) {
+            useMultiplayerStore.getState().openRaceModal(item.hubId ?? 'hub_gate');
+            return;
+          }
+          const hubKey = item.id === 'racing_hub_hub_gate' || item.id === 'racing_hub_campus' ? 'racing_hub_gate' : item.id;
+          gameEvents.emit('INTERACTED', hubKey);
+          useRaceStore.getState().openSelection(item.hubId ?? 'hub_gate');
+          return;
+        }
+
+        if (item.actionType === 'club_rider' && item.riderId) {
+          const riderId = item.riderId as RiderCharacterId;
+          const rider = RING_SOCIETY_RIDERS[riderId];
+          const prog = useProgressionStore.getState();
+          const dlg = getClubMemberDialogue(riderId, {
+            completedRaceIds: prog.completedCompetitiveRaces,
+            totalWins: prog.competitiveRaceWins,
+            lastRaceId: prog.lastRaceId,
+            lastRaceWon: prog.lastRaceWon,
+          });
+          inputManager.exitPointerLock();
+          audioManager.playInteract();
+          openDialogue({
+            npcId: item.id,
+            name: rider.name,
+            roleLabel: `The Ring Society • ${rider.roleTitle}`,
+            activity: 'Hanging out at the racing hub',
+            greeting: dlg.greeting,
+            directionsHint: dlg.hint,
+          });
+          return;
+        }
+
         if (item.id === 'badminton_court') {
+          if (isMp) {
+            showInteractionToast(
+              'Multiplayer Sports Locked',
+              'Badminton matches remain single-player in this shared campus build.'
+            );
+            return;
+          }
           inputManager.exitPointerLock();
           useBadmintonStore.getState().startMatch();
           return;
         }
 
         if (item.actionType === 'npc' && item.npcId) {
+          if (isMp) {
+            multiplayerManager.sendNpcInteract(item.npcId);
+            return;
+          }
           const npc = CAMPUS_NPCS.find((n) => n.id === item.npcId);
           const live = liveNpcPositions[item.npcId];
           if (npc) {
@@ -327,6 +401,10 @@ export const GameEngine: React.FC = () => {
         }
 
         if (item.actionType === 'vehicle' && item.vehicleInstanceId) {
+          if (isMp) {
+            multiplayerManager.sendVehicleMountRequest(item.vehicleInstanceId, 'auto');
+            return;
+          }
           const spec = PARKED_VEHICLES.find((v) => v.instanceId === item.vehicleInstanceId);
           const cfg = spec ? VEHICLE_CONFIGS[spec.configId] : undefined;
           if (cfg?.kind === 'bicycle') audioManager.playBell();
@@ -337,12 +415,20 @@ export const GameEngine: React.FC = () => {
         }
 
         if (item.actionType === 'door' && item.doorId) {
+          if (isMp) {
+            multiplayerManager.sendDoorToggle(item.doorId);
+            return;
+          }
           const nowOpen = toggleDoor(item.doorId);
           audioManager.playDoorToggle(nowOpen);
           return;
         }
 
         if (item.actionType === 'sit' && item.seatPos) {
+          if (isMp) {
+            multiplayerManager.sendSitRequest(item.id);
+            return;
+          }
           audioManager.playInteract();
           setStamina(100);
           startSitting({
@@ -368,6 +454,15 @@ export const GameEngine: React.FC = () => {
       audioManager.dispose();
       assetManager.disposeAll();
       campusMaterials.disposeAll();
+      for (const entry of Object.values(CAMPUS_ASSET_REGISTRY)) {
+        if (entry.modelUrl) {
+          try {
+            useGLTF.clear(entry.modelUrl);
+          } catch {
+            // ignore clear errors in headless/uninitialized state
+          }
+        }
+      }
       // Reset transient session states on unmount (e.g. Return to Main Menu)
       useProgressionStore.getState().cancelRace();
       useProgressionStore.getState().setBenchmarkIsolation(false);
@@ -410,7 +505,12 @@ export const GameEngine: React.FC = () => {
 
   const handleCanvasClick = () => {
     audioManager.unlockAndStart();
-    if (phase === 'playing' && !isMapOpen) {
+    const uiOpen =
+      isMapOpen ||
+      useRaceStore.getState().isSelectionOpen ||
+      useProgressionStore.getState().isJournalOpen ||
+      useGameStore.getState().activeDialogue !== null;
+    if (phase === 'playing' && !uiOpen) {
       inputManager.requestPointerLock(containerRef.current);
     }
   };
@@ -425,19 +525,49 @@ export const GameEngine: React.FC = () => {
       onClick={handleCanvasClick}
       style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh' }}
     >
+      {webglContextLost && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 120,
+            background: 'rgba(13, 15, 19, 0.96)',
+            color: '#eae7df',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 14,
+            padding: 24,
+            textAlign: 'center',
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: 18 }}>WebGL Graphics Context Lost</h2>
+          <p style={{ margin: 0, maxWidth: 420, fontSize: 13, color: '#9ca3af' }}>
+            The GPU ran out of memory or reset its driver. Close extra 3D tabs or enable Dual-Client / Low-VRAM Mode in Settings, then restore the 3D view.
+          </p>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button className="aaa-btn primary" onClick={triggerWebglRetry}>
+              Restore 3D View
+            </button>
+            <button className="aaa-text-btn muted" onClick={returnToMenu}>
+              Return to Menu
+            </button>
+          </div>
+        </div>
+      )}
       <Canvas
-        shadows={preset.shadows}
-        dpr={preset.dpr}
+        key={webglRetryCount}
+        shadows={effectiveShadows}
+        dpr={effectiveDpr}
         onCreated={({ gl }) => {
           const canvas = gl.domElement;
           canvas.addEventListener('webglcontextlost', (e) => {
             e.preventDefault();
-            useGameStore
-              .getState()
-              .setLoadingError('WebGL graphics context was lost. Click Retry to recover.');
+            useGameStore.getState().setWebglContextLost(true);
           });
           canvas.addEventListener('webglcontextrestored', () => {
-            useGameStore.getState().finishLoading();
+            useGameStore.getState().setWebglContextLost(false);
           });
         }}
         gl={{

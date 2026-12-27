@@ -60,15 +60,23 @@ console.log('PASS: Weather mode & graphics quality store updates');
 const validPrefs = parsePreferences(
   JSON.stringify({
     graphicsQuality: 'ultra',
+    lowMemoryMode: true,
     weatherMode: 'rain',
     mouseSensitivity: 1.8,
     masterVolume: 0.5,
   })
 );
 assert.equal(validPrefs.graphicsQuality, 'ultra');
+assert.equal(validPrefs.lowMemoryMode, true);
 assert.equal(validPrefs.weatherMode, 'rain');
 assert.equal(validPrefs.mouseSensitivity, 1.8);
 assert.equal(validPrefs.masterVolume, 0.5);
+
+useGameStore.getState().setWebglContextLost(true);
+assert.equal(useGameStore.getState().webglContextLost, true);
+useGameStore.getState().triggerWebglRetry();
+assert.equal(useGameStore.getState().webglContextLost, false);
+assert.equal(useGameStore.getState().webglRetryCount, 1);
 
 const recoveredPrefs = parsePreferences('{corrupted-json!!!');
 assert.equal(recoveredPrefs.graphicsQuality, 'medium');

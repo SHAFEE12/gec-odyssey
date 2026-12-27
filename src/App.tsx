@@ -4,6 +4,8 @@ import { LoadingScreen } from './ui/LoadingScreen';
 import { useBadmintonStore } from './sports/badmintonStore';
 import { useCharacterStore } from './character/characterStore';
 import { useGameStore } from './state/gameStore';
+import { MultiplayerModal } from './multiplayer/MultiplayerModal';
+import { multiplayerManager } from './multiplayer/multiplayerManager';
 
 const GameEngineLazy = React.lazy(() =>
   import('./engine/GameEngine').then((m) => ({ default: m.GameEngine }))
@@ -20,6 +22,21 @@ const DialogueBoxLazy = React.lazy(() =>
 );
 const MissionJournalLazy = React.lazy(() =>
   import('./ui/MissionJournal').then((m) => ({ default: m.MissionJournal }))
+);
+const RaceSelectionModalLazy = React.lazy(() =>
+  import('./racing/RaceSelectionModal').then((m) => ({ default: m.RaceSelectionModal }))
+);
+const RaceResultsModalLazy = React.lazy(() =>
+  import('./racing/RaceResultsModal').then((m) => ({ default: m.RaceResultsModal }))
+);
+const MultiplayerRaceModalLazy = React.lazy(() =>
+  import('./multiplayer/MultiplayerRaceModal').then((m) => ({ default: m.MultiplayerRaceModal }))
+);
+const MultiplayerRaceHUDLazy = React.lazy(() =>
+  import('./multiplayer/MultiplayerRaceHUD').then((m) => ({ default: m.MultiplayerRaceHUD }))
+);
+const MultiplayerCommsOverlayLazy = React.lazy(() =>
+  import('./multiplayer/MultiplayerCommsOverlay').then((m) => ({ default: m.MultiplayerCommsOverlay }))
 );
 const BadmintonHUDLazy = React.lazy(() =>
   import('./sports/BadmintonHUD').then((m) => ({ default: m.BadmintonHUD }))
@@ -71,6 +88,7 @@ export const App: React.FC = () => {
   const isSportActive = matchState !== 'AVAILABLE' && matchState !== 'CANCELLED';
 
   useEffect(() => {
+    multiplayerManager.tryReconnectSavedSession();
     const onFullscreenChange = () => {
       setFullscreen(document.fullscreenElement !== null);
     };
@@ -108,6 +126,11 @@ export const App: React.FC = () => {
         <Suspense fallback={null}>
           <DialogueBoxLazy />
           <MissionJournalLazy />
+          <RaceSelectionModalLazy />
+          <RaceResultsModalLazy />
+          <MultiplayerRaceModalLazy />
+          <MultiplayerRaceHUDLazy />
+          <MultiplayerCommsOverlayLazy />
         </Suspense>
       )}
       {phase === 'paused' && (
@@ -120,6 +143,7 @@ export const App: React.FC = () => {
           <CharacterCustomizerLazy />
         </Suspense>
       )}
+      <MultiplayerModal />
       {DevDebugOverlayLazy && (phase === 'playing' || phase === 'paused') && (
         <Suspense fallback={null}>
           <DevDebugOverlayLazy />

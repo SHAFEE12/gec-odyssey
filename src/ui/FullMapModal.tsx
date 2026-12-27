@@ -8,11 +8,20 @@ import {
   resolveCampusZone,
 } from '../world/campusLayout';
 import {
+  EXTERNAL_LOCATIONS,
+  EXTERNAL_ROAD_POLYLINES,
+  RACING_HUBS,
+} from '../world/externalRoadNetwork';
+import {
   INTERIOR_PORTALS_2D,
   INTERIOR_ROOMS_2D,
 } from '../interiors/interiorLayouts';
 import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
 import { useProgressionStore } from '../missions/progressionStore';
+import { COMPETITIVE_RACES, RACE_TRACKS } from '../racing/raceTracks';
+import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 
 export const FullMapModal: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -23,7 +32,7 @@ export const FullMapModal: React.FC = () => {
   const setMapDestination = useGameStore((s) => s.setMapDestination);
 
   const [selectedFloor, setSelectedFloor] = useState<0 | 1>(currentInterior.floor);
-  const [zoom, setZoom] = useState(1.0);
+  const [zoom, setZoom] = useState(0.62);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragRef = useRef<{
     active: boolean;
@@ -57,7 +66,7 @@ export const FullMapModal: React.FC = () => {
     const baseScale = Math.min(w / 250, h / 215);
     const scale = baseScale * zoom;
     const originX = w / 2 + pan.x;
-    const originY = h / 2 + 12 + pan.y;
+    const originY = h / 2 - 22 + pan.y;
 
     // Deep obsidian-pine cartographic background
     ctx.fillStyle = '#0d1310';
@@ -102,6 +111,34 @@ export const FullMapModal: React.FC = () => {
       ctx.lineWidth = 0.8;
       ctx.strokeRect(rx, ry, r.w * scale, r.d * scale);
     }
+
+    // External Bihar Countryside Road Network
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const poly of EXTERNAL_ROAD_POLYLINES) {
+      ctx.strokeStyle = '#1b201d';
+      ctx.lineWidth = Math.max(3, poly.width * scale);
+      ctx.beginPath();
+      poly.points.forEach(([x, z], idx) => {
+        const sx = originX + x * scale;
+        const sy = originY + z * scale;
+        if (idx === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(115, 121, 112, 0.32)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Chhoti Nadi seasonal stream
+    ctx.strokeStyle = 'rgba(42, 79, 74, 0.72)';
+    ctx.lineWidth = Math.max(4, 16 * scale);
+    ctx.beginPath();
+    ctx.moveTo(originX - 140 * scale, originY + 4 * scale);
+    ctx.lineTo(originX - 140 * scale, originY + 284 * scale);
+    ctx.stroke();
 
     // Campus Pond
     const pondX = originX + CAMPUS_POND_2D.x * scale;
@@ -199,6 +236,72 @@ export const FullMapModal: React.FC = () => {
       ctx.fillText(lm.name, lx, labelY);
     }
 
+    // External Landmarks, Villages, Bridge & Racing Hubs
+    for (const ext of EXTERNAL_LOCATIONS) {
+      const lx = originX + ext.x * scale;
+      const ly = originY + ext.z * scale;
+      ctx.fillStyle = ext.kind === 'hub' ? '#f59e0b' : '#7ea89a';
+      ctx.beginPath();
+      ctx.arc(lx, ly, ext.kind === 'hub' ? 4.5 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ext.kind === 'hub' ? '#f3dfb9' : '#cbd5e1';
+      ctx.fillText(ext.name, lx, ly - 9);
+    }
+
+    // Parked Motorcycles (champagne diamond ticks)
+    for (const pv of PARKED_VEHICLES) {
+      const cfg = VEHICLE_CONFIGS[pv.configId];
+      if (cfg?.kind !== 'motorcycle') continue;
+      const vx = originX + pv.spawnPos[0] * scale;
+      const vy = originY + pv.spawnPos[2] * scale;
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(vx - 2.5, vy - 2.5, 5, 5);
+    }
+
+    // Active Competitive Race Route, Checkpoints, Finish Line & Opponent Markers
+    const raceStoreState = useRaceStore.getState();
+    if (liveRaceRuntime.active && raceStoreState.activeRaceId) {
+      const def = COMPETITIVE_RACES.find((r) => r.id === raceStoreState.activeRaceId);
+      const track = def ? RACE_TRACKS[def.trackId] : null;
+      if (track) {
+        ctx.strokeStyle = 'rgba(172, 149, 112, 0.85)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        const wps = track.isPointToPoint
+          ? track.waypoints
+          : [...track.waypoints, track.waypoints[0]];
+        wps.forEach((wp, i) => {
+          const sx = originX + wp.x * scale;
+          const sy = originY + wp.z * scale;
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+
+        // Checkpoints & Finish Line
+        track.checkpoints.forEach((cp, idx) => {
+          const cx = originX + cp.x * scale;
+          const cy = originY + cp.z * scale;
+          const isNext = idx === raceStoreState.playerNextCheckpoint - 1;
+          ctx.fillStyle = cp.isFinishLine ? '#f59e0b' : isNext ? '#22c55e' : 'rgba(234,231,223,0.45)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, isNext || cp.isFinishLine ? 5.2 : 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        // Live Opponent Markers
+        for (const pSnap of liveRaceRuntime.participants) {
+          if (pSnap.isPlayer) continue;
+          const ox = originX + pSnap.x * scale;
+          const oy = originY + pSnap.z * scale;
+          ctx.fillStyle = pSnap.accentColor;
+          ctx.beginPath();
+          ctx.arc(ox, oy, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
     // Active mission objective marker
     const prog = useProgressionStore.getState();
     const story = MISSIONS[0];
@@ -237,6 +340,23 @@ export const FullMapModal: React.FC = () => {
       ctx.fillText(mapDestination.label, dx, dy - 12);
     }
 
+    // Remote Multiplayer Friends
+    if (useMultiplayerStore.getState().mode === 'multiplayer') {
+      for (const meta of liveMultiplayerRuntime.remoteMeta.values()) {
+        const rx = originX + meta.pos[0] * scale;
+        const ry = originY + meta.pos[2] * scale;
+        ctx.fillStyle = meta.accentColor;
+        ctx.strokeStyle = '#101211';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#eae7df';
+        ctx.fillText(meta.displayName, rx, ry - 9);
+      }
+    }
+
     // Player Marker
     const px = originX + livePlayerTransform.x * scale;
     const py = originY + livePlayerTransform.z * scale;
@@ -260,7 +380,7 @@ export const FullMapModal: React.FC = () => {
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoom((z) => Math.max(0.75, Math.min(3.2, Number((z * factor).toFixed(3)))));
+    setZoom((z) => Math.max(0.36, Math.min(3.2, Number((z * factor).toFixed(3)))));
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -292,11 +412,17 @@ export const FullMapModal: React.FC = () => {
       const h = window.innerHeight;
       const scale = Math.min(w / 250, h / 215) * zoom;
       const originX = w / 2 + pan.x;
-      const originY = h / 2 + 12 + pan.y;
+      const originY = h / 2 - 22 + pan.y;
       const wx = (e.clientX - originX) / scale;
       const wz = (e.clientY - originY) / scale;
-      if (Math.abs(wx) <= 105 && wz >= -96 && wz <= 76) {
-        setMapDestination({ x: wx, z: wz, label: resolveCampusZone(wx, wz) });
+      if (Math.abs(wx) <= 440 && wz >= -280 && wz <= 260) {
+        // Snap cleanly to nearby Racing Hub if clicked close
+        const nearHub = RACING_HUBS.find((h) => Math.hypot(wx - h.x, wz - h.z) < 22);
+        if (nearHub) {
+          setMapDestination({ x: nearHub.x, z: nearHub.z, label: nearHub.name });
+        } else {
+          setMapDestination({ x: wx, z: wz, label: resolveCampusZone(wx, wz) });
+        }
       }
     }
   };
@@ -343,13 +469,13 @@ export const FullMapModal: React.FC = () => {
           <button className="aaa-choice" onClick={() => setZoom((z) => Math.min(3.2, z * 1.2))}>
             +
           </button>
-          <button className="aaa-choice" onClick={() => setZoom((z) => Math.max(0.75, z * 0.83))}>
+          <button className="aaa-choice" onClick={() => setZoom((z) => Math.max(0.36, z * 0.83))}>
             &minus;
           </button>
           <button
             className="aaa-choice"
             onClick={() => {
-              setZoom(1);
+              setZoom(0.62);
               setPan({ x: 0, y: 0 });
             }}
           >
@@ -368,9 +494,9 @@ export const FullMapModal: React.FC = () => {
 
       <div className="fullmap-bottom-legend">
         <span><i style={{ background: '#eae7df' }} /> You</span>
-        <span><i style={{ background: '#ac9570' }} /> Objective / Race / Stairs</span>
-        <span><i style={{ background: '#737970' }} /> Entrances</span>
-        <span className="legend-hint">Drag to pan &bull; Scroll to zoom &bull; Click to set destination</span>
+        <span><i style={{ background: '#ac9570' }} /> Objective / Racing Hub</span>
+        <span><i style={{ background: '#22c55e' }} /> Motorcycles / Checkpoint</span>
+        <span className="legend-hint">Drag to pan &bull; Scroll to zoom &bull; Click to set navigation pin</span>
       </div>
     </div>
   );

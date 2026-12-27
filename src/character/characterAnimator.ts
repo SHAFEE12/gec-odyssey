@@ -54,6 +54,7 @@ export function computeCharacterPose(
   out.rightElbowX = -0.16;
   out.headPitch = 0;
   out.headYaw = 0;
+  out.legStraddle = undefined;
 
   switch (state) {
     case 'idle': {
@@ -155,10 +156,10 @@ export function computeCharacterPose(
       out.rightLegX = -1.3;
       out.leftKneeX = 1.25;
       out.rightKneeX = 1.25;
-      out.leftArmX = -0.35;
-      out.rightArmX = -0.35;
-      out.leftElbowX = -0.38;
-      out.rightElbowX = -0.38;
+      out.leftArmX = -0.48;
+      out.rightArmX = -0.48;
+      out.leftElbowX = -0.78;
+      out.rightElbowX = -0.78;
       break;
     }
     case 'ride_moto': {
@@ -171,32 +172,63 @@ export function computeCharacterPose(
       out.rightKneeX = 1.12;
       out.leftFootX = 0.14;
       out.rightFootX = 0.14;
-      out.leftArmX = -0.68;
-      out.rightArmX = -0.68;
-      out.leftElbowX = -0.44;
-      out.rightElbowX = -0.44;
+      out.leftArmX = -0.55;
+      out.rightArmX = -0.55;
+      out.leftElbowX = -0.82;
+      out.rightElbowX = -0.82;
       out.leftArmZ = -0.09;
       out.rightArmZ = 0.09;
       break;
     }
     case 'ride_bike': {
-      const pedal = Math.sin(cycleTime);
-      const pedalCos = Math.cos(cycleTime);
-      out.bodyY = -0.10;
+      // Exact 2-bone planar IK matched to model.glb (0.9 scale) & Huffy Del Lusso crank (0.257, -0.081, r=0.148)
+      const hipY = 0.738;
+      const hipZ = -0.257;
+      const crankY = 0.257;
+      const crankZ = -0.081;
+      const crankR = 0.148;
+      const l1 = 0.374;
+      const l2 = 0.388;
+
+      const solveLeg = (theta: number) => {
+        const pedY = crankY - crankR * Math.sin(theta);
+        const pedZ = crankZ + crankR * Math.cos(theta);
+        // Target ankle so shoe ball/sole (~6.2 cm below & 6.5 cm ahead of ankle) rests flush on pedal
+        const dy = pedY + 0.062 - hipY;
+        const dz = pedZ - 0.065 - hipZ;
+        const d = Math.max(0.14, Math.min(l1 + l2 - 0.015, Math.hypot(dy, dz)));
+        const phi = Math.atan2(dz, -dy);
+        const cosAlpha = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)));
+        const cosBeta = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2)));
+        const thighFwd = phi + Math.acos(cosAlpha);
+        const kneeBend = Math.PI - Math.acos(cosBeta);
+        return {
+          legX: -thighFwd,
+          kneeX: kneeBend,
+          // Slight natural ankle flexion across top/bottom pedal stroke
+          footX: -0.06 + 0.14 * Math.sin(theta),
+        };
+      };
+
+      const leftIK = solveLeg(cycleTime);
+      const rightIK = solveLeg(cycleTime + Math.PI);
+
+      out.bodyY = -0.08 + Math.abs(Math.sin(cycleTime)) * 0.005;
       out.torsoPitch = 0.34;
       out.headPitch = -0.26;
-      out.leftLegX = -0.64 + pedal * 0.38;
-      out.rightLegX = -0.64 - pedal * 0.38;
-      out.leftKneeX = 0.92 - pedal * 0.34;
-      out.rightKneeX = 0.92 + pedal * 0.34;
-      out.leftFootX = pedalCos * 0.2;
-      out.rightFootX = -pedalCos * 0.2;
-      out.leftArmX = -0.66;
-      out.rightArmX = -0.66;
-      out.leftElbowX = -0.36;
-      out.rightElbowX = -0.36;
-      out.leftArmZ = -0.03;
-      out.rightArmZ = 0.03;
+      out.legStraddle = 0.055;
+      out.leftLegX = leftIK.legX;
+      out.rightLegX = rightIK.legX;
+      out.leftKneeX = leftIK.kneeX;
+      out.rightKneeX = rightIK.kneeX;
+      out.leftFootX = leftIK.footX;
+      out.rightFootX = rightIK.footX;
+      out.leftArmX = -0.84;
+      out.rightArmX = -0.84;
+      out.leftElbowX = -0.2;
+      out.rightElbowX = -0.2;
+      out.leftArmZ = -0.08;
+      out.rightArmZ = 0.08;
       break;
     }
     case 'drive_car': {

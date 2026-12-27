@@ -149,7 +149,24 @@ class InputManager {
     this.isDragging = false;
   }
 
+  private textSuspended = false;
+
+  public setTextSuspended(suspended: boolean): void {
+    if (this.textSuspended === suspended) return;
+    this.textSuspended = suspended;
+    if (suspended) {
+      this.reset();
+    }
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
+    const activeTag = document.activeElement?.tagName;
+    if (this.textSuspended || activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
+      if (e.code === 'Escape') {
+        this.onPauseRequested?.();
+      }
+      return;
+    }
     if (e.code === 'Escape') {
       this.onPauseRequested?.();
       return;

@@ -26,6 +26,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
 
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const setGraphicsQuality = useGameStore((s) => s.setGraphicsQuality);
+  const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
+  const setLowMemoryMode = useGameStore((s) => s.setLowMemoryMode);
   const weatherMode = useGameStore((s) => s.weatherMode);
   const setWeatherMode = useGameStore((s) => s.setWeatherMode);
   const timeScale = useGameStore((s) => s.timeScale);
@@ -36,6 +38,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
   const setMouseSensitivity = useGameStore((s) => s.setMouseSensitivity);
   const invertY = useGameStore((s) => s.invertY);
   const setInvertY = useGameStore((s) => s.setInvertY);
+  const reducedCameraMotion = useGameStore((s) => s.reducedCameraMotion);
+  const toggleReducedCameraMotion = useGameStore((s) => s.toggleReducedCameraMotion);
 
   const masterVolume = useGameStore((s) => s.masterVolume);
   const setMasterVolume = useGameStore((s) => s.setMasterVolume);
@@ -131,6 +135,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                     ))}
                   </div>
                 </div>
+                <div className="aaa-setting-item">
+                  <span>Dual-Client / Low-VRAM Mode</span>
+                  <button
+                    className={`aaa-choice ${lowMemoryMode ? 'active' : ''}`}
+                    onClick={() => setLowMemoryMode(!lowMemoryMode)}
+                  >
+                    {lowMemoryMode ? 'Enabled' : 'Disabled'}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -210,6 +223,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                     onClick={() => setInvertY(!invertY)}
                   >
                     {invertY ? 'Inverted' : 'Standard'}
+                  </button>
+                </div>
+                <div className="aaa-setting-item">
+                  <span>Camera motion &amp; impact shake</span>
+                  <button
+                    className={`aaa-choice ${reducedCameraMotion ? 'active' : ''}`}
+                    onClick={toggleReducedCameraMotion}
+                  >
+                    {reducedCameraMotion ? 'Reduced' : 'Full'}
                   </button>
                 </div>
                 <div className="aaa-key-table">

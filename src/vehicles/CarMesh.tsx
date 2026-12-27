@@ -11,12 +11,12 @@ interface CarMeshProps {
   frWheelSpinRef: React.RefObject<THREE.Group>;
   rlWheelSpinRef: React.RefObject<THREE.Group>;
   rrWheelSpinRef: React.RefObject<THREE.Group>;
-  flSuspRef: React.RefObject<THREE.Group>;
-  frSuspRef: React.RefObject<THREE.Group>;
-  rlSuspRef: React.RefObject<THREE.Group>;
-  rrSuspRef: React.RefObject<THREE.Group>;
-  brakeLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
-  reverseLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
+  flSuspRef?: React.RefObject<THREE.Group>;
+  frSuspRef?: React.RefObject<THREE.Group>;
+  rlSuspRef?: React.RefObject<THREE.Group>;
+  rrSuspRef?: React.RefObject<THREE.Group>;
+  brakeLightMatRef?: React.RefObject<THREE.MeshStandardMaterial>;
+  reverseLightMatRef?: React.RefObject<THREE.MeshStandardMaterial>;
   tiltGroupRef: React.RefObject<THREE.Group>;
 }
 

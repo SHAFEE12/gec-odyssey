@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { useGameStore } from '../state/gameStore';
 import { useCharacterStore } from '../character/characterStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { SettingsModal } from './SettingsModal';
 import { CreditsModal } from './CreditsModal';
 
-type MenuActionId = 'play' | 'character' | 'settings' | 'credits';
+type MenuActionId = 'play' | 'friends' | 'character' | 'settings' | 'credits';
 
 const MENU_ITEMS: { id: MenuActionId; label: string }[] = [
-  { id: 'play', label: 'Play' },
+  { id: 'play', label: 'Play Solo' },
+  { id: 'friends', label: 'Play with Friends' },
   { id: 'character', label: 'Character' },
   { id: 'settings', label: 'Settings' },
   { id: 'credits', label: 'Credits' },
@@ -17,6 +19,8 @@ export const StartScreen: React.FC = () => {
   const startGame = useGameStore((s) => s.startGame);
   const openCustomizer = useCharacterStore((s) => s.openCustomizer);
   const isCustomizerOpen = useCharacterStore((s) => s.isCustomizerOpen);
+  const setMpModalOpen = useMultiplayerStore((s) => s.setModalOpen);
+  const mpModalOpen = useMultiplayerStore((s) => s.modalOpen);
 
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -25,13 +29,14 @@ export const StartScreen: React.FC = () => {
 
   const activate = (id: MenuActionId) => {
     if (id === 'play') startGame();
+    else if (id === 'friends') setMpModalOpen(true);
     else if (id === 'character') openCustomizer();
     else if (id === 'settings') setSettingsOpen(true);
     else if (id === 'credits') setCreditsOpen(true);
   };
 
   useEffect(() => {
-    if (settingsOpen || creditsOpen || isCustomizerOpen) return;
+    if (settingsOpen || creditsOpen || isCustomizerOpen || mpModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();

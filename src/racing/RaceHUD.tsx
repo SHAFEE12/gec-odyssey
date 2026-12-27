@@ -1,5 +1,5 @@
 import React from 'react';
-import { useRaceStore } from './raceStore';
+import { liveRaceRuntime, useRaceStore } from './raceStore';
 import { useGameStore } from '../state/gameStore';
 
 export const RaceHUD: React.FC = React.memo(() => {
@@ -13,15 +13,29 @@ export const RaceHUD: React.FC = React.memo(() => {
   const nextCp = useRaceStore((s) => s.playerNextCheckpoint);
   const totalCp = useRaceStore((s) => s.playerTotalCheckpoints);
   const wrongWay = useRaceStore((s) => s.playerWrongWay);
+  const slipstream = useRaceStore((s) => s.playerSlipstream);
+  const missedCp = useRaceStore((s) => s.missedCheckpointHint);
   const speedKmh = useGameStore((s) => s.vehicleTelemetry.speedKmh);
   const cancelRace = useRaceStore((s) => s.cancelRace);
+  const skipIntroCinematic = useRaceStore((s) => s.skipIntroCinematic);
 
   if (raceState !== 'COUNTDOWN' && raceState !== 'RACING') return null;
 
   return (
     <div className="race-overlay">
       {raceState === 'COUNTDOWN' ? (
-        <div className="race-countdown">{countdownSec > 0 ? countdownSec : 'GO'}</div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+          <div className="race-countdown">{countdownSec > 0 ? countdownSec : 'GO'}</div>
+          {liveRaceRuntime.introCinematicActive && (
+            <button
+              className="aaa-text-btn muted"
+              style={{ pointerEvents: 'auto', fontSize: 11 }}
+              onClick={skipIntroCinematic}
+            >
+              Skip intro [Space]
+            </button>
+          )}
+        </div>
       ) : (
         <>
           <div className="race-top-strip">
@@ -42,7 +56,14 @@ export const RaceHUD: React.FC = React.memo(() => {
 
           <div className="race-time">{(elapsedMs / 1000).toFixed(2)}</div>
 
+          {slipstream > 0.15 && (
+            <div className="race-slipstream">Slipstream +{Math.round(slipstream * 8)}%</div>
+          )}
+
           {wrongWay && <div className="race-wrong-way">Wrong way</div>}
+          {!wrongWay && missedCp && (
+            <div className="race-wrong-way">Missed checkpoint &mdash; return to CP {nextCp}</div>
+          )}
 
           <button
             className="aaa-text-btn muted"

@@ -8,6 +8,7 @@ export interface PbrTextureSet {
 
 class AssetManager {
   private textures = new Map<string, THREE.CanvasTexture>();
+  private basePbrTextures = new Map<string, THREE.Texture>();
   private pbrTextures = new Map<string, THREE.Texture>();
   private pbrSets = new Map<string, PbrTextureSet>();
   private textureLoader =
@@ -24,7 +25,18 @@ class AssetManager {
     const key = `${url}_${repeatX}_${repeatY}_${anisotropy}`;
     const cached = this.pbrTextures.get(key);
     if (cached) return cached;
-    const tex = this.textureLoader.load(url);
+
+    let base = this.basePbrTextures.get(url);
+    if (!base) {
+      base = this.textureLoader.load(url);
+      base.wrapS = THREE.RepeatWrapping;
+      base.wrapT = THREE.RepeatWrapping;
+      base.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      this.basePbrTextures.set(url, base);
+    }
+
+    // Clone shares the underlying GPU Texture source while allowing per-surface repeat/anisotropy
+    const tex = base.clone();
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
@@ -310,6 +322,8 @@ class AssetManager {
     this.textures.clear();
     this.pbrTextures.forEach((tex) => tex.dispose());
     this.pbrTextures.clear();
+    this.basePbrTextures.forEach((tex) => tex.dispose());
+    this.basePbrTextures.clear();
     this.pbrSets.clear();
   }
 

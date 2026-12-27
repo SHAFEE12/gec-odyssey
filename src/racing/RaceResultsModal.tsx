@@ -19,7 +19,8 @@ export const RaceResultsModal: React.FC = () => {
           <div>
             <div className="journal-subhead">
               {summary.playerRank === 1 ? 'First Place' : `Finished #${summary.playerRank}`} &middot;{' '}
-              {summary.difficulty.charAt(0).toUpperCase() + summary.difficulty.slice(1)}
+              {summary.difficulty.charAt(0).toUpperCase() + summary.difficulty.slice(1)} &middot;{' '}
+              {summary.clubRankTitle}
             </div>
             <h2 className="aaa-modal-title">{summary.raceName}</h2>
           </div>
@@ -33,8 +34,17 @@ export const RaceResultsModal: React.FC = () => {
           {!summary.isNewBest && summary.previousBestMs !== null && (
             <span>Personal best: {(summary.previousBestMs / 1000).toFixed(2)}s</span>
           )}
+          {summary.bestLapMs !== null && (
+            <span> &middot; Best lap: {(summary.bestLapMs / 1000).toFixed(2)}s</span>
+          )}
           {summary.xpEarned > 0 && <span> &middot; +{summary.xpEarned} XP</span>}
         </div>
+
+        {summary.newlyUnlockedRaces.length > 0 && (
+          <div className="results-unlock-line">
+            Unlocked: {summary.newlyUnlockedRaces.join(', ')}
+          </div>
+        )}
 
         <div className="results-table">
           {standings.map((r) => (
@@ -58,7 +68,7 @@ export const RaceResultsModal: React.FC = () => {
             Retry
           </button>
           <button className="aaa-choice" onClick={returnToCampus}>
-            Continue
+            Return to Free Roam
           </button>
         </div>
       </div>

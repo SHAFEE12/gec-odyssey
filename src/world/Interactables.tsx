@@ -10,6 +10,12 @@ import {
 } from '../state/gameStore';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 import { liveNpcPositions } from '../npc/npcState';
+import { RACING_HUBS } from './externalRoadNetwork';
+import { CLUB_HUB_RIDERS } from '../racing/RacingHubs';
+import { RING_SOCIETY_RIDERS } from '../racing/ringSociety';
+import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { useProgressionStore } from '../missions/progressionStore';
+import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 
 export interface WorldInteractable extends InteractableInfo {
   position: [number, number, number];
@@ -337,14 +343,96 @@ export const Interactables: React.FC = () => {
     if (phase !== 'playing') return;
 
     const state = useGameStore.getState();
+    const mpState = useMultiplayerStore.getState();
+    const isMultiplayer = mpState.mode === 'multiplayer';
 
-    // While driving or conversing with an NPC, suppress conflicting world prompts
-    if (state.playerMode === 'DRIVING' || state.activeDialogue) {
+    // Suppress prompts while selection/dialogue overlays are open
+    if (state.activeDialogue || useRaceStore.getState().isSelectionOpen) {
       if (lastKeyRef.current !== null) {
         lastKeyRef.current = null;
         setActiveInteractable(null);
       }
       return;
+    }
+
+    const raceActive = liveRaceRuntime.active || useProgressionStore.getState().activeRace !== null;
+
+    // Check physical Racing Hubs in both solo and multiplayer modes
+    if (!raceActive) {
+      for (const hub of RACING_HUBS) {
+        const dx = livePlayerTransform.x - hub.x;
+        const dy = livePlayerTransform.y - hub.y;
+        const dz = livePlayerTransform.z - hub.z;
+        const radius = state.playerMode === 'DRIVING' ? 4.8 : 4.2;
+        if (Math.abs(dy) < 2.6 && dx * dx + dz * dz <= radius * radius) {
+          const key = `racing_hub_${hub.id}`;
+          if (lastKeyRef.current !== key) {
+            lastKeyRef.current = key;
+            setActiveInteractable({
+              id: key,
+              title: hub.name,
+              prompt: 'Join Race',
+              description: hub.subtitle,
+              actionType: 'race_hub',
+              hubId: hub.id,
+            });
+          }
+          return;
+        }
+      }
+
+      // Campus South Ring Road race start marker [20, 0, 68]
+      const crdx = livePlayerTransform.x - 20;
+      const crdz = livePlayerTransform.z - 68;
+      if (Math.abs(livePlayerTransform.y) < 2.6 && crdx * crdx + crdz * crdz <= 4.0 * 4.0) {
+        const key = 'racing_hub_campus';
+        if (lastKeyRef.current !== key) {
+          lastKeyRef.current = key;
+          setActiveInteractable({
+            id: key,
+            title: 'Campus Ring Road Start',
+            prompt: 'Join Race',
+            description: 'The Ring Society — Campus Circuit',
+            actionType: 'race_hub',
+            hubId: 'hub_gate',
+          });
+        }
+        return;
+      }
+    }
+
+    // While driving away from hubs, suppress conflicting on-foot prompts
+    if (state.playerMode === 'DRIVING') {
+      if (lastKeyRef.current !== null) {
+        lastKeyRef.current = null;
+        setActiveInteractable(null);
+      }
+      return;
+    }
+
+    // Check waiting Ring Society club riders at racing hubs (solo mode)
+    if (!raceActive && !isMultiplayer) {
+      for (const cr of CLUB_HUB_RIDERS) {
+        const dx = livePlayerTransform.x - cr.x;
+        const dy = livePlayerTransform.y;
+        const dz = livePlayerTransform.z - cr.z;
+        if (Math.abs(dy) < 2.4 && dx * dx + dz * dz <= 3.0 * 3.0) {
+          const rider = RING_SOCIETY_RIDERS[cr.riderId];
+          const key = `club_rider_${cr.riderId}`;
+          if (lastKeyRef.current !== key) {
+            lastKeyRef.current = key;
+            setActiveInteractable({
+              id: key,
+              title: rider.name,
+              prompt: `Talk to ${rider.name.split(' ')[0]}`,
+              description: rider.roleTitle,
+              actionType: 'club_rider',
+              riderId: cr.riderId,
+            });
+          }
+          return;
+        }
+      }
     }
 
     // Check nearby NPCs for E-key dialogue
@@ -369,7 +457,7 @@ export const Interactables: React.FC = () => {
       }
     }
 
-    // Check parked vehicles (motorcycles, bicycles, cars) first
+    // Check parked & shared multiplayer vehicles (motorcycles, bicycles, cars)
     for (const v of PARKED_VEHICLES) {
       const vp = liveVehiclePositions[v.instanceId];
       if (!vp) continue;
@@ -379,15 +467,30 @@ export const Interactables: React.FC = () => {
       const dy = livePlayerTransform.y - vp.y;
       const dz = livePlayerTransform.z - vp.z;
       if (Math.abs(dy) < 2.2 && dx * dx + dz * dz <= enterRadius * enterRadius) {
-        const key = `vehicle_${v.instanceId}`;
+        const sharedVeh = isMultiplayer
+          ? liveMultiplayerRuntime.vehicleSyncBuffer.getLatestState(v.instanceId)
+          : undefined;
+        let verb = cfg.kind === 'car' ? 'Drive' : 'Ride';
+        let desc = '';
+        if (sharedVeh) {
+          const freeSeats = Object.values(sharedVeh.seats).filter((s) => s === null).length;
+          if (sharedVeh.driverId) {
+            verb = freeSeats > 0 ? 'Join as passenger' : 'Vehicle Full';
+            const driverName =
+              liveMultiplayerRuntime.remoteMeta.get(sharedVeh.driverId)?.displayName ?? 'Player';
+            desc = freeSeats > 0 ? `Driver: ${driverName}` : 'All seats occupied';
+          } else {
+            desc = freeSeats > 1 ? `${freeSeats} seats available` : '';
+          }
+        }
+        const key = `vehicle_${v.instanceId}_${verb}_${desc}`;
         if (lastKeyRef.current !== key) {
           lastKeyRef.current = key;
-          const verb = cfg.kind === 'car' ? 'Drive' : 'Ride';
           setActiveInteractable({
             id: key,
             title: v.label,
-            prompt: `${verb} ${cfg.name}`,
-            description: '',
+            prompt: sharedVeh ? verb : `${verb} ${cfg.name}`,
+            description: desc,
             actionType: 'vehicle',
             vehicleInstanceId: v.instanceId,
           });
@@ -450,13 +553,20 @@ export const Interactables: React.FC = () => {
     }
 
     const isDoorOpen = nearest.doorId ? !!state.doorStates[nearest.doorId] : false;
-    const nextKey = `${nearest.id}_${isDoorOpen ? 'open' : 'closed'}`;
+    const seatOccupant =
+      isMultiplayer && nearest.actionType === 'sit'
+        ? liveMultiplayerRuntime.seats[nearest.id] ?? null
+        : null;
+    const isSeatOccupiedByOther = Boolean(seatOccupant && seatOccupant !== mpState.localPlayerId);
+    const nextKey = `${nearest.id}_${isDoorOpen ? 'open' : 'closed'}_${isSeatOccupiedByOther ? 'occ' : 'free'}`;
 
     if (nextKey !== lastKeyRef.current) {
       lastKeyRef.current = nextKey;
       const dynamicPrompt = nearest.doorId
         ? `${isDoorOpen ? 'Close' : 'Open'} ${nearest.title}`
-        : nearest.prompt;
+        : isSeatOccupiedByOther
+          ? `${nearest.title} (Occupied)`
+          : nearest.prompt;
       setActiveInteractable({
         ...nearest,
         prompt: dynamicPrompt,

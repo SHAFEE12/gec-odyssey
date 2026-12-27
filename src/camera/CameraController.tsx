@@ -6,6 +6,7 @@ import { inputManager } from '../input/inputManager';
 import { audioManager } from '../audio/audioManager';
 import { liveVehicleTransform, useGameStore } from '../state/gameStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
+import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { perfMonitor } from '../engine/perfMonitor';
 
 interface CameraControllerProps {
@@ -32,12 +33,17 @@ export const CameraController: React.FC<CameraControllerProps> = ({
   const isIndoor = useGameStore((s) => s.currentInterior.buildingId !== null);
   const mouseSensitivity = useGameStore((s) => s.mouseSensitivity);
   const invertY = useGameStore((s) => s.invertY);
+  const reducedCameraMotion = useGameStore((s) => s.reducedCameraMotion);
 
   const yaw = useRef(0);
   const pitch = useRef(0.26);
   const desiredDistance = useRef(5.6);
   const effectiveDistance = useRef(5.6);
   const currentLookAt = useRef(new THREE.Vector3(0, 2, 68));
+  const currentRoll = useRef(0);
+  const introElapsed = useRef(0);
+  const finishElapsed = useRef(0);
+  const shakeClock = useRef(0);
 
   // Pre-allocated scratch vectors & ray (zero per-frame GC allocations)
   const focusScratch = useRef(new THREE.Vector3());
@@ -83,8 +89,108 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       cameraYawRef.current = yaw.current;
     }
 
+    const isDriving = playerMode === 'DRIVING';
+    const isPassenger = playerMode === 'PASSENGER';
+    const isInVehicle = isDriving || isPassenger;
+    const isFirstPersonVeh =
+      isDriving &&
+      (vehicleCameraMode === 'bumper' ||
+        vehicleCameraMode === 'cockpit' ||
+        vehicleCameraMode === 'rider');
+
+    // Decay impact camera shake smoothly
+    shakeClock.current += dt * 42;
+    liveVehicleTransform.cameraShake = Math.max(
+      0,
+      liveVehicleTransform.cameraShake - dt * 2.4
+    );
+    const shakeAmp = reducedCameraMotion ? 0 : liveVehicleTransform.cameraShake;
+
+    const q0 = performance.now();
+
+    if (isDriving && isFirstPersonVeh && !liveRaceRuntime.introCinematicActive && !liveRaceRuntime.finishCinematicActive) {
+      // Bumper / Cockpit / Rider cameras anchored cleanly to vehicle chassis
+      const vehYaw = liveVehicleTransform.yaw;
+      const sinY = Math.sin(vehYaw);
+      const cosY = Math.cos(vehYaw);
+      const rightX = cosY;
+      const rightZ = -sinY;
+
+      const offset =
+        vehicleCameraMode === 'bumper'
+          ? liveVehicleTransform.bumperOffset
+          : liveVehicleTransform.cockpitOffset;
+
+      const camX =
+        liveVehicleTransform.x + rightX * offset[0] + sinY * offset[2];
+      const camY = liveVehicleTransform.y + offset[1] - 0.56;
+      const camZ =
+        liveVehicleTransform.z + rightZ * offset[0] + cosY * offset[2];
+
+      desiredCamPos.current.set(camX, Math.max(0.35, camY), camZ);
+      if (shakeAmp > 0.01) {
+        desiredCamPos.current.x += Math.sin(shakeClock.current * 1.3) * shakeAmp * 0.14;
+        desiredCamPos.current.y += Math.cos(shakeClock.current * 1.7) * shakeAmp * 0.12;
+      }
+
+      const lookAhead = 18.0;
+      const lookPitch = vehicleCameraMode === 'bumper' ? -0.35 : -0.15;
+      focusScratch.current.set(
+        camX + sinY * lookAhead,
+        Math.max(0.25, camY + lookPitch),
+        camZ + cosY * lookAhead
+      );
+
+      camera.position.lerp(desiredCamPos.current, 1 - Math.exp(-26 * dt));
+      currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-24 * dt));
+
+      const targetRoll = reducedCameraMotion
+        ? 0
+        : liveVehicleTransform.kind === 'car'
+          ? -liveVehicleTransform.bodyRollAngle * 0.4
+          : liveVehicleTransform.leanAngle * 0.42;
+      currentRoll.current = THREE.MathUtils.lerp(currentRoll.current, targetRoll, 1 - Math.exp(-10 * dt));
+      camera.up.set(
+        Math.sin(currentRoll.current) * cosY,
+        Math.cos(currentRoll.current),
+        Math.sin(currentRoll.current) * -sinY
+      );
+      camera.lookAt(currentLookAt.current);
+
+      if (camera instanceof THREE.PerspectiveCamera) {
+        const speedRatio = Math.min(
+          1,
+          Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
+        );
+        const fovDelta = reducedCameraMotion ? 3.5 : 13.0;
+        const targetFov = 62 + speedRatio * fovDelta;
+        if (Math.abs(camera.fov - targetFov) > 0.05) {
+          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-6 * dt));
+          camera.updateProjectionMatrix();
+        }
+      }
+
+      // Sync Web Audio listener
+      audioSyncTimer.current += dt;
+      if (audioSyncTimer.current >= 0.05) {
+        audioSyncTimer.current = 0;
+        audioManager.setListenerTransform(
+          camera.position.x,
+          camera.position.y,
+          camera.position.z,
+          sinY,
+          0,
+          cosY
+        );
+      }
+      perfMonitor.cameraQueryMs = performance.now() - q0;
+      return;
+    }
+
+    // Reset camera up/roll smoothly for chase, passenger & on-foot modes
     const target = targetPositionRef.current;
-    focusScratch.current.set(target.x, target.y + 1.44, target.z);
+    const lookYOffset = isInVehicle ? 1.18 : 1.44;
+    focusScratch.current.set(target.x, target.y + lookYOffset, target.z);
     currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-16 * dt));
 
     const cosPitch = Math.cos(pitch.current);
@@ -96,47 +202,73 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       )
       .normalize();
 
-    // Compute camera basis for 5-ray whisker sweep (center + left/right/up/down)
     rightVec.current.crossVectors(worldUp.current, rayDir.current).normalize();
     upVec.current.crossVectors(rayDir.current, rightVec.current).normalize();
 
-    const q0 = performance.now();
-    const isDriving = playerMode === 'DRIVING';
     if (isDriving) {
-      // Smoothly follow behind the motorcycle heading while keeping mouse-look available
-      const behindYaw = liveVehicleTransform.yaw + Math.PI;
-      let yawDiff = behindYaw - yaw.current;
-      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      yaw.current += yawDiff * Math.min(1, 3.8 * dt);
-      cameraYawRef.current = yaw.current;
+      if (liveRaceRuntime.introCinematicActive) {
+        const k = inputManager.getKeys();
+        if (k.jump) {
+          useRaceStore.getState().skipIntroCinematic();
+        }
+        introElapsed.current += dt;
+        const sweep = Math.min(1, introElapsed.current / 3.0);
+        const sweepOffset = (1 - sweep) * Math.PI * 0.72;
+        yaw.current = liveVehicleTransform.yaw + Math.PI + sweepOffset;
+        cameraYawRef.current = yaw.current;
+      } else if (liveRaceRuntime.finishCinematicActive) {
+        finishElapsed.current += dt;
+        yaw.current = liveVehicleTransform.yaw + Math.PI + finishElapsed.current * 0.45;
+        cameraYawRef.current = yaw.current;
+      } else {
+        introElapsed.current = 0;
+        finishElapsed.current = 0;
+        const behindYaw = liveVehicleTransform.yaw + Math.PI;
+        let yawDiff = behindYaw - yaw.current;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        yaw.current += yawDiff * Math.min(1, 4.4 * dt);
+        cameraYawRef.current = yaw.current;
+      }
+    } else {
+      introElapsed.current = 0;
+      finishElapsed.current = 0;
     }
 
     let baseDist = desiredDistance.current;
-    if (isDriving) {
+    if (isInVehicle) {
       const speedRatio = Math.min(
         1,
         Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
       );
-      const brakePull = liveVehicleTransform.isBraking ? -0.45 * speedRatio : 0;
-      if (vehicleCameraMode === 'far') {
-        baseDist = 8.6 + speedRatio * 2.0 + brakePull;
+      // Acceleration pull-back & braking forward dive
+      const accelShift = reducedCameraMotion ? 0 : -liveVehicleTransform.weightTransfer * 0.42;
+      const brakePull = liveVehicleTransform.isBraking ? -0.42 * speedRatio : 0;
+      if (isPassenger) {
+        baseDist = desiredDistance.current + speedRatio * 1.4;
+      } else if (vehicleCameraMode === 'far') {
+        baseDist = 8.8 + speedRatio * 2.1 + brakePull + accelShift;
       } else if (vehicleCameraMode === 'close') {
-        baseDist = 4.3 + speedRatio * 0.9 + brakePull * 0.5;
+        baseDist = 4.2 + speedRatio * 0.9 + brakePull * 0.5 + accelShift * 0.6;
       } else {
-        baseDist = 6.0 + speedRatio * 2.3 + brakePull;
+        baseDist = 5.9 + speedRatio * 2.2 + brakePull + accelShift;
       }
     }
 
-    // Subtle speed-based FOV expansion while driving (smoothly returns to 60° on foot)
+    // Speed-dependent FOV expansion
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov = isDriving
+      const maxBoost = reducedCameraMotion
+        ? 4.0
+        : liveVehicleTransform.kind === 'bicycle'
+          ? 4.5
+          : 13.5;
+      const targetFov = isInVehicle
         ? 60 +
           Math.min(
             1,
             Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
           ) *
-            (liveVehicleTransform.kind === 'bicycle' ? 3.0 : 7.0)
+            maxBoost
         : 60;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.5 * dt));
@@ -144,7 +276,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       }
     }
 
-    const maxAllowedDist = isIndoor && !isDriving ? Math.min(baseDist, 4.1) : baseDist;
+    const maxAllowedDist = isIndoor && !isInVehicle ? Math.min(baseDist, 4.1) : baseDist;
     const maxLen = maxAllowedDist + 0.35;
     let minToi = maxLen;
     const excludeBody = playerBodyRef.current ?? undefined;
@@ -182,7 +314,6 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       minToi < maxLen ? Math.max(MIN_CAM_DIST, minToi - 0.32) : maxAllowedDist;
     perfMonitor.cameraQueryMs = performance.now() - q0;
 
-    // Fast pull-in on occlusion, smooth hysteresis recovery when unobstructed
     const recoverRate = targetDist < effectiveDistance.current ? 28 : 5.5;
     effectiveDistance.current = THREE.MathUtils.lerp(
       effectiveDistance.current,
@@ -194,12 +325,29 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       .copy(currentLookAt.current)
       .addScaledVector(rayDir.current, effectiveDistance.current);
 
+    if (shakeAmp > 0.01) {
+      desiredCamPos.current.x += Math.sin(shakeClock.current * 1.4) * shakeAmp * 0.22;
+      desiredCamPos.current.y += Math.cos(shakeClock.current * 1.9) * shakeAmp * 0.16;
+    }
     desiredCamPos.current.y = Math.max(0.45, desiredCamPos.current.y);
+
+    // Subtle cornering / motorcycle lean horizon tilt
+    const targetRoll =
+      isDriving && !reducedCameraMotion && !liveRaceRuntime.introCinematicActive
+        ? liveVehicleTransform.kind === 'car'
+          ? -liveVehicleTransform.bodyRollAngle * 0.35
+          : liveVehicleTransform.leanAngle * 0.2
+        : 0;
+    currentRoll.current = THREE.MathUtils.lerp(currentRoll.current, targetRoll, 1 - Math.exp(-8 * dt));
+    camera.up.set(
+      rightVec.current.x * Math.sin(currentRoll.current),
+      Math.cos(currentRoll.current),
+      rightVec.current.z * Math.sin(currentRoll.current)
+    );
 
     camera.position.lerp(desiredCamPos.current, 1 - Math.exp(-18 * dt));
     camera.lookAt(currentLookAt.current);
 
-    // Sync Web Audio listener with active camera at ~20 Hz (zero allocations)
     audioSyncTimer.current += dt;
     if (audioSyncTimer.current >= 0.05) {
       audioSyncTimer.current = 0;

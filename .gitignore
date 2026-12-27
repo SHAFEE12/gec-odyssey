@@ -4,6 +4,7 @@ node_modules/
 # Production build & Vite cache
 dist/
 .vite/
+backups/
 
 # Environment & local secrets
 .env
@@ -26,3 +27,5 @@ docs/reference-photos/*.heic
 docs/reference-photos/*.raw
 
 *.tsbuildinfo
+
+dist-server/

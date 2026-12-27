@@ -126,12 +126,14 @@ export interface InteractableInfo {
   title: string;
   prompt: string;
   description: string;
-  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc';
+  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc' | 'race_hub' | 'club_rider';
   doorId?: string;
   seatPos?: [number, number, number];
   seatYaw?: number;
   vehicleInstanceId?: string;
   npcId?: string;
+  hubId?: string;
+  riderId?: string;
 }
 
 export interface CurrentInteriorState {
@@ -164,8 +166,17 @@ export const liveVehicleTransform = {
   z: 0,
   yaw: 0,
   speedMs: 0,
-  maxSpeedMs: 18.5,
+  lateralSpeedMs: 0,
+  maxSpeedMs: 33.34,
   isBraking: false,
+  isDrifting: false,
+  leanAngle: 0,
+  bodyRollAngle: 0,
+  weightTransfer: 0,
+  steerAngle: 0,
+  cameraShake: 0,
+  cockpitOffset: [0, 1.32, 0.04] as [number, number, number],
+  bumperOffset: [0, 0.65, 0.92] as [number, number, number],
   kind: 'motorcycle' as 'motorcycle' | 'bicycle' | 'car',
 };
 
@@ -174,9 +185,11 @@ export const liveVehiclePositions: Record<string, { x: number; y: number; z: num
 
 interface PersistedPreferences {
   graphicsQuality: GraphicsQuality;
+  lowMemoryMode: boolean;
   weatherMode: WeatherMode;
   mouseSensitivity: number;
   invertY: boolean;
+  reducedCameraMotion: boolean;
   showFps: boolean;
   showControls: boolean;
   masterVolume: number;
@@ -189,9 +202,11 @@ const PREFS_STORAGE_KEY = 'gec_odyssey_prefs_v1';
 
 const DEFAULT_PREFS: PersistedPreferences = {
   graphicsQuality: 'medium',
+  lowMemoryMode: false,
   weatherMode: 'clear',
   mouseSensitivity: 1.0,
   invertY: false,
+  reducedCameraMotion: false,
   showFps: false,
   showControls: false,
   masterVolume: 0.7,
@@ -212,6 +227,10 @@ export function parsePreferences(raw: string | null): PersistedPreferences {
         parsed.graphicsQuality === 'ultra'
           ? parsed.graphicsQuality
           : DEFAULT_PREFS.graphicsQuality,
+      lowMemoryMode:
+        typeof parsed.lowMemoryMode === 'boolean'
+          ? parsed.lowMemoryMode
+          : DEFAULT_PREFS.lowMemoryMode,
       weatherMode:
         parsed.weatherMode === 'clear' ||
         parsed.weatherMode === 'cloudy' ||
@@ -224,6 +243,10 @@ export function parsePreferences(raw: string | null): PersistedPreferences {
           ? Math.min(2.5, Math.max(0.3, parsed.mouseSensitivity))
           : DEFAULT_PREFS.mouseSensitivity,
       invertY: typeof parsed.invertY === 'boolean' ? parsed.invertY : DEFAULT_PREFS.invertY,
+      reducedCameraMotion:
+        typeof parsed.reducedCameraMotion === 'boolean'
+          ? parsed.reducedCameraMotion
+          : DEFAULT_PREFS.reducedCameraMotion,
       showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : DEFAULT_PREFS.showFps,
       showControls:
         typeof parsed.showControls === 'boolean' ? parsed.showControls : DEFAULT_PREFS.showControls,
@@ -265,9 +288,11 @@ function savePreferences(state: PersistedPreferences): void {
 function extractPrefs(state: GameState): PersistedPreferences {
   return {
     graphicsQuality: state.graphicsQuality,
+    lowMemoryMode: state.lowMemoryMode,
     weatherMode: state.weatherMode,
     mouseSensitivity: state.mouseSensitivity,
     invertY: state.invertY,
+    reducedCameraMotion: state.reducedCameraMotion,
     showFps: state.showFps,
     showControls: state.showControls,
     masterVolume: state.masterVolume,
@@ -318,6 +343,8 @@ export interface GameState extends PersistedPreferences {
 
   isFullscreen: boolean;
   fps: number;
+  webglContextLost: boolean;
+  webglRetryCount: number;
   worldEntities: Record<string, WorldEntityDescriptor>;
 
   startGame: () => void;
@@ -331,9 +358,13 @@ export interface GameState extends PersistedPreferences {
   triggerRespawn: () => void;
 
   setGraphicsQuality: (quality: GraphicsQuality) => void;
+  setLowMemoryMode: (enabled: boolean) => void;
+  setWebglContextLost: (lost: boolean) => void;
+  triggerWebglRetry: () => void;
   setWeatherMode: (weather: WeatherMode) => void;
   setMouseSensitivity: (sensitivity: number) => void;
   setInvertY: (invert: boolean) => void;
+  toggleReducedCameraMotion: () => void;
   toggleFps: () => void;
   toggleControls: () => void;
   setMasterVolume: (vol: number) => void;
@@ -355,6 +386,7 @@ export interface GameState extends PersistedPreferences {
   setLoadedInteriors: (loaded: Record<InteriorBuildingId, boolean>) => void;
 
   enterVehicle: (vehicleId: string) => void;
+  enterVehicleAsPassenger: (vehicleId: string) => void;
   exitVehicle: (exitPos: [number, number, number]) => void;
   clearPendingExitPos: () => void;
   cycleVehicleCameraMode: () => void;
@@ -431,6 +463,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     condition: 100,
     isBraking: false,
     isReversing: false,
+    isDrifting: false,
+    isDisabled: false,
     driveState: 'IDLE',
     gear: 0,
     rpmNorm: 0,
@@ -447,6 +481,8 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   isFullscreen: false,
   fps: 60,
+  webglContextLost: false,
+  webglRetryCount: 0,
   worldEntities: {},
 
   startGame: () =>
@@ -539,6 +575,21 @@ export const useGameStore = create<GameState>((set, get) => ({
       return { graphicsQuality };
     }),
 
+  setLowMemoryMode: (lowMemoryMode) =>
+    set((state) => {
+      const next = { ...extractPrefs(state), lowMemoryMode };
+      savePreferences(next);
+      return { lowMemoryMode };
+    }),
+
+  setWebglContextLost: (webglContextLost) => set({ webglContextLost }),
+
+  triggerWebglRetry: () =>
+    set((state) => ({
+      webglContextLost: false,
+      webglRetryCount: state.webglRetryCount + 1,
+    })),
+
   setWeatherMode: (weatherMode) =>
     set((state) => {
       const next = { ...extractPrefs(state), weatherMode };
@@ -558,6 +609,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       const next = { ...extractPrefs(state), invertY };
       savePreferences(next);
       return { invertY };
+    }),
+
+  toggleReducedCameraMotion: () =>
+    set((state) => {
+      const reducedCameraMotion = !state.reducedCameraMotion;
+      savePreferences({ ...extractPrefs(state), reducedCameraMotion });
+      return { reducedCameraMotion };
     }),
 
   toggleFps: () =>
@@ -641,6 +699,33 @@ export const useGameStore = create<GameState>((set, get) => ({
         condition: 100,
         isBraking: false,
         isReversing: false,
+        isDrifting: false,
+        isDisabled: false,
+        driveState: 'IDLE',
+        gear: 0,
+        rpmNorm: 0,
+        surfaceLabel: 'Asphalt',
+        isWet: false,
+        canDismount: true,
+      },
+    }),
+
+  enterVehicleAsPassenger: (vehicleId) =>
+    set({
+      playerMode: 'PASSENGER',
+      activeVehicleId: vehicleId,
+      sittingState: null,
+      activeInteractable: null,
+      vehicleTelemetry: {
+        vehicleId,
+        vehicleName: '',
+        vehicleKind: 'motorcycle',
+        speedKmh: 0,
+        condition: 100,
+        isBraking: false,
+        isReversing: false,
+        isDrifting: false,
+        isDisabled: false,
         driveState: 'IDLE',
         gear: 0,
         rpmNorm: 0,
@@ -654,6 +739,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     set({
       playerMode: 'ON_FOOT',
       activeVehicleId: null,
+      vehicleCameraMode: 'chase',
       pendingExitPos: exitPos,
       vehicleTelemetry: {
         vehicleId: null,
@@ -663,6 +749,8 @@ export const useGameStore = create<GameState>((set, get) => ({
         condition: 100,
         isBraking: false,
         isReversing: false,
+        isDrifting: false,
+        isDisabled: false,
         driveState: 'IDLE',
         gear: 0,
         rpmNorm: 0,
@@ -675,14 +763,15 @@ export const useGameStore = create<GameState>((set, get) => ({
   clearPendingExitPos: () => set({ pendingExitPos: null }),
 
   cycleVehicleCameraMode: () =>
-    set((state) => ({
-      vehicleCameraMode:
-        state.vehicleCameraMode === 'chase'
-          ? 'far'
-          : state.vehicleCameraMode === 'far'
-            ? 'close'
-            : 'chase',
-    })),
+    set((state) => {
+      const isCar = state.vehicleTelemetry.vehicleKind === 'car';
+      const order: VehicleCameraMode[] = isCar
+        ? ['chase', 'close', 'far', 'bumper', 'cockpit']
+        : ['chase', 'close', 'far', 'bumper', 'rider'];
+      const idx = order.indexOf(state.vehicleCameraMode);
+      const next = order[(idx + 1) % order.length];
+      return { vehicleCameraMode: next };
+    }),
 
   updateVehicleTelemetry: (partial) =>
     set((state) => ({

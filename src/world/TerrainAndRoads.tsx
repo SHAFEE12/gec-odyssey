@@ -1,8 +1,155 @@
-import React, { useMemo } from 'react';
-import { CuboidCollider, RigidBody } from '@react-three/rapier';
+import React, { useEffect, useMemo } from 'react';
+import { CuboidCollider, CylinderCollider, RigidBody, TrimeshCollider } from '@react-three/rapier';
+import * as THREE from 'three';
 import { assetManager } from '../assets/assetManager';
 import { QUALITY_PRESETS, useGameStore } from '../state/gameStore';
 import { PondWater } from './PondWater';
+import {
+  getPondBedHeightLocal,
+  POND_CENTER_X,
+  POND_CENTER_Z,
+  POND_CUTOUT_HALF,
+  POND_RADIUS,
+  POND_RIM_OUTER_RADIUS,
+  POND_WATER_Y,
+} from './pondPhysics';
+
+const GHAT_STEPS = [
+  { zOffset: 17.0, topY: 0.1, height: 0.24, depth: 1.0 },
+  { zOffset: 16.1, topY: 0.0, height: 0.28, depth: 0.95 },
+  { zOffset: 15.2, topY: -0.14, height: 0.34, depth: 0.95 },
+  { zOffset: 14.3, topY: -0.29, height: 0.38, depth: 0.95 },
+  { zOffset: 13.4, topY: -0.44, height: 0.42, depth: 0.95 },
+] as const;
+
+const GHAT_BOLLARD_X = [-3.9, -1.3, 1.3, 3.9] as const;
+
+function buildGrassGroundWithPondCutout(): THREE.BufferGeometry {
+  const half = 600;
+  const shape = new THREE.Shape();
+  shape.moveTo(-half, -half);
+  shape.lineTo(half, -half);
+  shape.lineTo(half, half);
+  shape.lineTo(-half, half);
+  shape.closePath();
+
+  // Plane rotates -PI/2 on X so shapeY maps to -worldZ
+  const hole = new THREE.Path();
+  hole.absarc(POND_CENTER_X, -POND_CENTER_Z, POND_RADIUS - 0.05, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+
+  const geo = new THREE.ShapeGeometry(shape, 48);
+  const posAttr = geo.attributes.position;
+  const uvArr = new Float32Array(posAttr.count * 2);
+  const span = half * 2;
+  for (let i = 0; i < posAttr.count; i++) {
+    uvArr[i * 2] = (posAttr.getX(i) + half) / span;
+    uvArr[i * 2 + 1] = (posAttr.getY(i) + half) / span;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  return geo;
+}
+
+function buildPondBasinVisualGeometry(): THREE.BufferGeometry {
+  const radialRings = 26;
+  const angularSegs = 64;
+  const maxR = POND_RADIUS + 0.15;
+
+  const positions: number[] = [0, getPondBedHeightLocal(0, 0), 0];
+  const uvs: number[] = [0.5, 0.5];
+  const colors: number[] = [0.14, 0.19, 0.16];
+  const indices: number[] = [];
+
+  const shallowColor = new THREE.Color('#8e7a5c');
+  const midColor = new THREE.Color('#4d4939');
+  const deepColor = new THREE.Color('#1c2822');
+  const tmpColor = new THREE.Color();
+
+  for (let rIdx = 1; rIdx <= radialRings; rIdx++) {
+    const frac = rIdx / radialRings;
+    const r = maxR * frac;
+    for (let aIdx = 0; aIdx <= angularSegs; aIdx++) {
+      const theta = (aIdx / angularSegs) * Math.PI * 2;
+      const lx = Math.cos(theta) * r;
+      const lz = Math.sin(theta) * r;
+      const ly = getPondBedHeightLocal(lx, lz);
+      positions.push(lx, ly, lz);
+      uvs.push(0.5 + lx / (maxR * 2), 0.5 + lz / (maxR * 2));
+
+      if (r >= 14.8) {
+        const t = Math.min(1, (r - 14.8) / (maxR - 14.8));
+        tmpColor.copy(midColor).lerp(shallowColor, t);
+      } else if (r >= 10.5) {
+        const t = (r - 10.5) / (14.8 - 10.5);
+        tmpColor.copy(deepColor).lerp(midColor, t);
+      } else {
+        tmpColor.copy(deepColor);
+      }
+      colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+    }
+  }
+
+  const stride = angularSegs + 1;
+  for (let a = 0; a < angularSegs; a++) {
+    indices.push(0, 1 + a + 1, 1 + a);
+  }
+  for (let rIdx = 1; rIdx < radialRings; rIdx++) {
+    const row0 = 1 + (rIdx - 1) * stride;
+    const row1 = 1 + rIdx * stride;
+    for (let a = 0; a < angularSegs; a++) {
+      const i0 = row0 + a;
+      const i1 = row0 + a + 1;
+      const i2 = row1 + a;
+      const i3 = row1 + a + 1;
+      indices.push(i0, i2, i1, i1, i2, i3);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildPondBasinColliderData(): { vertices: Float32Array; indices: Uint32Array } {
+  const segs = 36;
+  const half = POND_CUTOUT_HALF;
+  const vertsPerSide = segs + 1;
+  const vertices = new Float32Array(vertsPerSide * vertsPerSide * 3);
+  const indices = new Uint32Array(segs * segs * 6);
+
+  let vPtr = 0;
+  for (let iz = 0; iz <= segs; iz++) {
+    const lz = -half + (iz / segs) * half * 2;
+    for (let ix = 0; ix <= segs; ix++) {
+      const lx = -half + (ix / segs) * half * 2;
+      vertices[vPtr++] = lx;
+      vertices[vPtr++] = getPondBedHeightLocal(lx, lz);
+      vertices[vPtr++] = lz;
+    }
+  }
+
+  let iPtr = 0;
+  for (let iz = 0; iz < segs; iz++) {
+    for (let ix = 0; ix < segs; ix++) {
+      const i0 = iz * vertsPerSide + ix;
+      const i1 = i0 + 1;
+      const i2 = i0 + vertsPerSide;
+      const i3 = i2 + 1;
+      indices[iPtr++] = i0;
+      indices[iPtr++] = i2;
+      indices[iPtr++] = i1;
+      indices[iPtr++] = i1;
+      indices[iPtr++] = i2;
+      indices[iPtr++] = i3;
+    }
+  }
+
+  return { vertices, indices };
+}
 
 export const TerrainAndRoads: React.FC = () => {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
@@ -10,11 +157,63 @@ export const TerrainAndRoads: React.FC = () => {
   const aniso = QUALITY_PRESETS[graphicsQuality].anisotropy;
   const isWet = weatherMode === 'rain';
 
-  const grassPbr = useMemo(() => assetManager.getPbrTextureSet('leafy_grass', 64, 64, aniso), [aniso]);
+  const grassPbr = useMemo(() => assetManager.getPbrTextureSet('leafy_grass', 148, 148, aniso), [aniso]);
   const roadPbr = useMemo(() => assetManager.getPbrTextureSet('asphalt_02', 2, 18, aniso), [aniso]);
   const roadHoriPbr = useMemo(() => assetManager.getPbrTextureSet('asphalt_02', 18, 2, aniso), [aniso]);
   const plazaPbr = useMemo(() => assetManager.getPbrTextureSet('brushed_concrete', 14, 6, aniso), [aniso]);
   const soilPbr = useMemo(() => assetManager.getPbrTextureSet('brown_mud', 4, 8, aniso), [aniso]);
+
+  const grassGroundGeo = useMemo(() => buildGrassGroundWithPondCutout(), []);
+  const pondBasinGeo = useMemo(() => buildPondBasinVisualGeometry(), []);
+  const pondColliderData = useMemo(() => buildPondBasinColliderData(), []);
+
+  useEffect(() => {
+    return () => {
+      grassGroundGeo.dispose();
+      pondBasinGeo.dispose();
+    };
+  }, [grassGroundGeo, pondBasinGeo]);
+
+  // Deterministic shoreline stones & floating lily pads around shallow banks
+  const shorelineRocks = useMemo(() => {
+    const rocks: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[] = [];
+    for (let i = 0; i < 20; i++) {
+      const theta = (i / 20) * Math.PI * 2 + 0.14;
+      const r = 15.1 + ((i * 37) % 10) * 0.11;
+      const lx = Math.cos(theta) * r;
+      const lz = Math.sin(theta) * r;
+      // Keep north & south ghat staircases completely unobstructed
+      if (Math.abs(lx) < 5.2 && Math.abs(lz) > 11.5) continue;
+      const bedY = getPondBedHeightLocal(lx, lz);
+      const sy = 0.24 + (i % 3) * 0.08;
+      rocks.push({
+        x: lx,
+        y: bedY + sy * 0.35,
+        z: lz,
+        sx: 0.42 + (i % 4) * 0.12,
+        sy,
+        sz: 0.36 + ((i + 1) % 3) * 0.14,
+        ry: i * 1.15,
+      });
+    }
+    return rocks;
+  }, []);
+
+  const lilyPads = useMemo(() => {
+    const pads: { x: number; z: number; r: number; rot: number; hasFlower: boolean }[] = [];
+    const angles = [0.22, 0.34, 0.46, 0.68, 2.45, 2.62, 2.78, 3.42, 3.65, 3.85, 5.55, 5.75, 5.95];
+    angles.forEach((theta, idx) => {
+      const rad = 12.6 + (idx % 3) * 0.85;
+      pads.push({
+        x: Math.cos(theta) * rad,
+        z: Math.sin(theta) * rad,
+        r: 0.32 + (idx % 3) * 0.09,
+        rot: idx * 1.37,
+        hasFlower: idx % 4 === 0,
+      });
+    });
+    return pads;
+  }, []);
 
   const roadRough = isWet ? 0.24 : 0.85;
   const roadMetal = isWet ? 0.16 : 0.04;
@@ -23,11 +222,19 @@ export const TerrainAndRoads: React.FC = () => {
 
   return (
     <group>
-      {/* Main campus & surrounding Bihar fields ground with solid physics collider */}
+      {/* Main campus & surrounding Bihar fields ground with pond cutout & recessed trimesh basin */}
       <RigidBody type="fixed" colliders={false} friction={1.1}>
-        <CuboidCollider args={[260, 1, 260]} position={[0, -1, 0]} />
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-          <planeGeometry args={[520, 520]} />
+        {/* 4 surrounding solid ground slabs (±600m) leaving [-31..3] x [-60..-26] open for the pond basin */}
+        <CuboidCollider args={[284.5, 1, 600]} position={[-315.5, -1, 0]} />
+        <CuboidCollider args={[298.5, 1, 600]} position={[301.5, -1, 0]} />
+        <CuboidCollider args={[17, 1, 270]} position={[-14, -1, -330]} />
+        <CuboidCollider args={[17, 1, 313]} position={[-14, -1, 287]} />
+        {/* Recessed 3D pond bed collider matching visual basin */}
+        <TrimeshCollider
+          args={[pondColliderData.vertices, pondColliderData.indices]}
+          position={[POND_CENTER_X, 0, POND_CENTER_Z]}
+        />
+        <mesh geometry={grassGroundGeo} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
           <meshStandardMaterial
             map={grassPbr.map}
             normalMap={grassPbr.normalMap ?? undefined}
@@ -197,29 +404,130 @@ export const TerrainAndRoads: React.FC = () => {
         />
       </mesh>
 
-      {/* Campus Pond & Stepped Ghat (animated water + concrete shoreline) */}
-      <group position={[-14, 0, -43]}>
-        <PondWater />
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
-          <ringGeometry args={[16.3, 17.8, 32]} />
+      {/* Campus Pond & Stepped Ghats (recessed 3D basin, submerged steps, animated water) */}
+      <group position={[POND_CENTER_X, 0, POND_CENTER_Z]}>
+        {/* Recessed muddy/sandy underwater pond bed */}
+        <mesh geometry={pondBasinGeo} receiveShadow>
+          <meshStandardMaterial
+            map={soilPbr.map}
+            normalMap={soilPbr.normalMap ?? undefined}
+            roughnessMap={soilPbr.roughnessMap ?? undefined}
+            vertexColors
+            roughness={0.86}
+          />
+        </mesh>
+
+        {/* Concrete shoreline apron ring */}
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]} receiveShadow>
+          <ringGeometry args={[POND_RADIUS - 0.15, POND_RIM_OUTER_RADIUS, 48]} />
           <meshStandardMaterial
             map={plazaPbr.map}
             normalMap={plazaPbr.normalMap ?? undefined}
-            color="#c2bbb0"
-            roughness={0.82}
+            color={isWet ? '#9da4ab' : '#c2bbb0'}
+            roughness={isWet ? 0.35 : 0.82}
           />
         </mesh>
-        <RigidBody type="fixed">
-          <mesh position={[0, 0.25, -16.5]} receiveShadow castShadow>
-            <boxGeometry args={[10, 0.5, 2.5]} />
+
+        {/* Raised stone rim coping arcs on East & West banks (leaving North & South ghat openings clear) */}
+        <mesh position={[0, 0.06, 0]} rotation={[Math.PI / 2, 0, -Math.PI / 2 + 0.28]} receiveShadow castShadow>
+          <torusGeometry args={[POND_RADIUS + 0.45, 0.18, 8, 24, Math.PI - 0.56]} />
+          <meshStandardMaterial
+            map={plazaPbr.map}
+            color="#b9b1a4"
+            roughness={0.84}
+          />
+        </mesh>
+        <mesh position={[0, 0.06, 0]} rotation={[Math.PI / 2, 0, Math.PI / 2 + 0.28]} receiveShadow castShadow>
+          <torusGeometry args={[POND_RADIUS + 0.45, 0.18, 8, 24, Math.PI - 0.56]} />
+          <meshStandardMaterial
+            map={plazaPbr.map}
+            color="#b9b1a4"
+            roughness={0.84}
+          />
+        </mesh>
+
+        {/* South & North Stepped Ghats descending into shallow clear water */}
+        {([1, -1] as const).map((side) => (
+          <RigidBody key={`ghat_${side}`} type="fixed" colliders={false} friction={1.0}>
+            {GHAT_STEPS.map((step, sIdx) => {
+              const centerY = step.topY - step.height * 0.5;
+              const zPos = step.zOffset * side;
+              return (
+                <group key={`step_${side}_${sIdx}`} position={[0, centerY, zPos]}>
+                  <CuboidCollider args={[4.5, step.height * 0.5, step.depth * 0.5]} />
+                  <mesh receiveShadow castShadow>
+                    <boxGeometry args={[9.0, step.height, step.depth]} />
+                    <meshStandardMaterial
+                      map={plazaPbr.map}
+                      normalMap={plazaPbr.normalMap ?? undefined}
+                      color={step.topY < POND_WATER_Y ? '#8f8b80' : '#c6bdb0'}
+                      roughness={step.topY < POND_WATER_Y ? 0.38 : 0.82}
+                    />
+                  </mesh>
+                </group>
+              );
+            })}
+
+            {/* Side cheek walls framing the ghat stairs */}
+            {([-4.7, 4.7] as const).map((wx, wIdx) => (
+              <group key={`wall_${side}_${wIdx}`} position={[wx, 0.05, 15.2 * side]}>
+                <CuboidCollider args={[0.25, 0.35, 2.3]} />
+                <mesh receiveShadow castShadow>
+                  <boxGeometry args={[0.5, 0.7, 4.6]} />
+                  <meshStandardMaterial map={plazaPbr.map} color="#b4aba0" roughness={0.84} />
+                </mesh>
+              </group>
+            ))}
+
+            {/* Low pedestrian stone bollards blocking vehicles at ghat entrances */}
+            {GHAT_BOLLARD_X.map((bx, bIdx) => (
+              <group key={`bollard_${side}_${bIdx}`} position={[bx, 0.28, 17.55 * side]}>
+                <CylinderCollider args={[0.28, 0.15]} />
+                <mesh castShadow receiveShadow>
+                  <cylinderGeometry args={[0.13, 0.16, 0.56, 10]} />
+                  <meshStandardMaterial map={plazaPbr.map} color="#b5aca0" roughness={0.8} />
+                </mesh>
+              </group>
+            ))}
+          </RigidBody>
+        ))}
+
+        {/* Natural shoreline boulders */}
+        {shorelineRocks.map((rock, idx) => (
+          <mesh
+            key={`rock_${idx}`}
+            position={[rock.x, rock.y, rock.z]}
+            rotation={[0, rock.ry, 0]}
+            scale={[rock.sx, rock.sy, rock.sz]}
+            castShadow
+            receiveShadow
+          >
+            <dodecahedronGeometry args={[1, 0]} />
             <meshStandardMaterial
-              map={plazaPbr.map}
-              normalMap={plazaPbr.normalMap ?? undefined}
-              color="#c8bfb0"
-              roughness={0.84}
+              color={rock.y < POND_WATER_Y ? '#525750' : '#7a786e'}
+              roughness={rock.y < POND_WATER_Y ? 0.35 : 0.88}
             />
           </mesh>
-        </RigidBody>
+        ))}
+
+        {/* Floating lily pads & lotus blooms */}
+        {lilyPads.map((pad, idx) => (
+          <group key={`lily_${idx}`} position={[pad.x, POND_WATER_Y + 0.012, pad.z]} rotation={[0, pad.rot, 0]}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+              <circleGeometry args={[pad.r, 12, 0.25, Math.PI * 1.82]} />
+              <meshStandardMaterial color="#3d7344" roughness={0.55} />
+            </mesh>
+            {pad.hasFlower && (
+              <mesh position={[0, 0.045, 0]} castShadow>
+                <coneGeometry args={[0.09, 0.11, 7]} />
+                <meshStandardMaterial color="#f2a7bb" roughness={0.5} />
+              </mesh>
+            )}
+          </group>
+        ))}
+
+        {/* Translucent animated pond water surface (rendered last for clean alpha blending) */}
+        <PondWater />
       </group>
 
       {/* Painted Parking Bay Markings at Main Gate & Plaza */}
