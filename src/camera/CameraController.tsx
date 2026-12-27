@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { RapierRigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { inputManager } from '../input/inputManager';
+import { audioManager } from '../audio/audioManager';
 import { liveVehicleTransform, useGameStore } from '../state/gameStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { perfMonitor } from '../engine/perfMonitor';
@@ -33,9 +34,9 @@ export const CameraController: React.FC<CameraControllerProps> = ({
   const invertY = useGameStore((s) => s.invertY);
 
   const yaw = useRef(0);
-  const pitch = useRef(0.32);
-  const desiredDistance = useRef(6.5);
-  const effectiveDistance = useRef(6.5);
+  const pitch = useRef(0.26);
+  const desiredDistance = useRef(5.6);
+  const effectiveDistance = useRef(5.6);
   const currentLookAt = useRef(new THREE.Vector3(0, 2, 68));
 
   // Pre-allocated scratch vectors & ray (zero per-frame GC allocations)
@@ -47,6 +48,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({
   const originScratch = useRef(new THREE.Vector3());
   const desiredCamPos = useRef(new THREE.Vector3());
   const rayScratch = useRef(new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }));
+  const audioSyncTimer = useRef(0);
 
   useEffect(() => {
     cameraYawRef.current = yaw.current;
@@ -82,7 +84,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     }
 
     const target = targetPositionRef.current;
-    focusScratch.current.set(target.x, target.y + 1.38, target.z);
+    focusScratch.current.set(target.x, target.y + 1.44, target.z);
     currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-16 * dt));
 
     const cosPitch = Math.cos(pitch.current);
@@ -110,13 +112,37 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       cameraYawRef.current = yaw.current;
     }
 
-    const baseDist = isDriving
-      ? vehicleCameraMode === 'far'
-        ? 8.8
-        : vehicleCameraMode === 'close'
-          ? 4.4
-          : 6.2 + Math.min(2.2, Math.abs(liveVehicleTransform.speedMs) * 0.14)
-      : desiredDistance.current;
+    let baseDist = desiredDistance.current;
+    if (isDriving) {
+      const speedRatio = Math.min(
+        1,
+        Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
+      );
+      const brakePull = liveVehicleTransform.isBraking ? -0.45 * speedRatio : 0;
+      if (vehicleCameraMode === 'far') {
+        baseDist = 8.6 + speedRatio * 2.0 + brakePull;
+      } else if (vehicleCameraMode === 'close') {
+        baseDist = 4.3 + speedRatio * 0.9 + brakePull * 0.5;
+      } else {
+        baseDist = 6.0 + speedRatio * 2.3 + brakePull;
+      }
+    }
+
+    // Subtle speed-based FOV expansion while driving (smoothly returns to 60° on foot)
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const targetFov = isDriving
+        ? 60 +
+          Math.min(
+            1,
+            Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
+          ) *
+            (liveVehicleTransform.kind === 'bicycle' ? 3.0 : 7.0)
+        : 60;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.5 * dt));
+        camera.updateProjectionMatrix();
+      }
+    }
 
     const maxAllowedDist = isIndoor && !isDriving ? Math.min(baseDist, 4.1) : baseDist;
     const maxLen = maxAllowedDist + 0.35;
@@ -172,6 +198,20 @@ export const CameraController: React.FC<CameraControllerProps> = ({
 
     camera.position.lerp(desiredCamPos.current, 1 - Math.exp(-18 * dt));
     camera.lookAt(currentLookAt.current);
+
+    // Sync Web Audio listener with active camera at ~20 Hz (zero allocations)
+    audioSyncTimer.current += dt;
+    if (audioSyncTimer.current >= 0.05) {
+      audioSyncTimer.current = 0;
+      audioManager.setListenerTransform(
+        camera.position.x,
+        camera.position.y,
+        camera.position.z,
+        -rayDir.current.x,
+        -rayDir.current.y,
+        -rayDir.current.z
+      );
+    }
   });
 
   return null;

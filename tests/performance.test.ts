@@ -5,18 +5,22 @@ import {
   serializeBenchmarkResult,
 } from '../src/dev/benchmarkRunner';
 import { perfMonitor } from '../src/engine/perfMonitor';
+import { useProgressionStore } from '../src/missions/progressionStore';
+import { gameEvents } from '../src/events/gameEvents';
 
-// 1. Validate all 10 controlled benchmark scenarios
-assert.equal(BENCHMARK_SCENARIOS.length, 10, 'Expected 10 controlled benchmark scenarios');
+// 1. Validate all 11 controlled benchmark scenarios (incl. competitive_race_moto)
+assert.equal(BENCHMARK_SCENARIOS.length, 11, 'Expected 11 controlled benchmark scenarios');
 const ids = new Set<string>();
 for (const sc of BENCHMARK_SCENARIOS) {
   assert.ok(!ids.has(sc.id), `Duplicate scenario id: ${sc.id}`);
   ids.add(sc.id);
+  assert.ok(['static_location', 'active_driving', 'active_badminton', 'npc_heavy', 'weather'].includes(sc.category));
+  assert.ok(sc.measuredActivity.length > 0);
   assert.equal(sc.position.length, 3);
   assert.ok(sc.simHour >= 0 && sc.simHour <= 24);
   assert.ok(['clear', 'cloudy', 'foggy', 'rain'].includes(sc.weather));
 }
-console.log('PASS: 10 controlled benchmark scenarios validated');
+console.log('PASS: 11 controlled benchmark scenarios validated');
 
 // 2. Validate percentile, median, 1% low FPS, and init timings calculation
 const samples = [
@@ -52,6 +56,8 @@ assert.equal(result.initTimings.shaderCompileMs, 65.2);
 
 const parsed = JSON.parse(serializeBenchmarkResult(result));
 assert.equal(parsed.scenarioId, 'main_gate');
+assert.equal(parsed.category, 'static_location');
+assert.equal(parsed.progressionIsolated, true);
 assert.equal(parsed.quality, 'medium');
 console.log('PASS: Benchmark stats, percentiles, 1% low FPS, and JSON export');
 
@@ -60,3 +66,13 @@ perfMonitor.recordInitTimings(initTimings);
 assert.equal(perfMonitor.initTimings.totalToPlayableMs, 185.0);
 assert.equal(perfMonitor.latest.initTimings.physicsInitMs, 42.0);
 console.log('PASS: perfMonitor init timings recording');
+
+// 4. Benchmark progression isolation guard
+useProgressionStore.getState().resetAllProgress();
+const xpBefore = useProgressionStore.getState().xp;
+useProgressionStore.getState().setBenchmarkIsolation(true);
+gameEvents.emit('LANDMARK_DISCOVERED', 'main_gate');
+assert.equal(useProgressionStore.getState().xp, xpBefore, 'Benchmark isolation must block XP awards');
+assert.equal(useProgressionStore.getState().discoveredLandmarks.length, 0);
+useProgressionStore.getState().setBenchmarkIsolation(false);
+console.log('PASS: Benchmark progression isolation blocks XP and saves');

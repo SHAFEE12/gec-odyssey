@@ -48,12 +48,15 @@ class CampusMaterialLibrary {
   public getWallCreamMaterial(): THREE.MeshStandardMaterial {
     const k = 'wall_cream';
     if (!this.materials.has(k)) {
+      const tex = this.getNoiseTex('plaster_cream', '#dfd4c2', 145, 215, 4, 3);
       this.materials.set(
         k,
         new THREE.MeshStandardMaterial({
-          color: '#e7dfd0',
-          map: this.getNoiseTex('plaster_cream', '#ebe4d6', 165, 225, 3, 2),
-          roughness: 0.86,
+          color: '#dfd5c5',
+          map: tex,
+          bumpMap: tex,
+          bumpScale: 0.015,
+          roughness: 0.88,
         })
       );
     }
@@ -63,12 +66,15 @@ class CampusMaterialLibrary {
   public getTerracottaMaterial(): THREE.MeshStandardMaterial {
     const k = 'wall_terracotta';
     if (!this.materials.has(k)) {
+      const tex = this.getNoiseTex('plaster_terra', '#9e5940', 80, 145, 3, 2);
       this.materials.set(
         k,
         new THREE.MeshStandardMaterial({
-          color: '#a96248',
-          map: this.getNoiseTex('plaster_terra', '#b0694f', 90, 150, 2, 2),
-          roughness: 0.8,
+          color: '#a35b42',
+          map: tex,
+          bumpMap: tex,
+          bumpScale: 0.018,
+          roughness: 0.82,
         })
       );
     }
@@ -96,9 +102,10 @@ class CampusMaterialLibrary {
       this.materials.set(
         k,
         new THREE.MeshStandardMaterial({
-          color: '#3474a8',
+          color: '#1e3548',
           metalness: 0.55,
-          roughness: 0.16,
+          roughness: 0.08,
+          envMapIntensity: 1.45,
         })
       );
     }

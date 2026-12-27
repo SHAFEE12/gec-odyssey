@@ -37,9 +37,13 @@ export interface QualityPresetConfig {
   grassCount: number;
   foliageDensity: number;
   antialias: boolean;
-  waterMode: 'static' | 'ripples' | 'reflective';
+  waterMode: 'static' | 'ripples' | 'glossy';
   rainCount: number;
   windSway: boolean;
+  envIntensity: number;
+  anisotropy: number;
+  vegetationLodDist: number;
+  useHighDetailVehicleGlb: boolean;
 }
 
 export const QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetConfig> = {
@@ -48,48 +52,64 @@ export const QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetConfig> = {
     shadows: false,
     shadowMapSize: 512,
     drawDistance: 220,
-    grassCount: 400,
-    foliageDensity: 0.55,
+    grassCount: 900,
+    foliageDensity: 0.6,
     antialias: false,
     waterMode: 'static',
     rainCount: 0,
     windSway: false,
+    envIntensity: 0.25,
+    anisotropy: 1,
+    vegetationLodDist: 80,
+    useHighDetailVehicleGlb: false,
   },
   medium: {
     dpr: [1, 1.35],
     shadows: true,
     shadowMapSize: 1024,
     drawDistance: 320,
-    grassCount: 1000,
-    foliageDensity: 0.8,
+    grassCount: 2400,
+    foliageDensity: 0.85,
     antialias: true,
     waterMode: 'ripples',
     rainCount: 180,
-    windSway: false,
+    windSway: true,
+    envIntensity: 0.6,
+    anisotropy: 4,
+    vegetationLodDist: 120,
+    useHighDetailVehicleGlb: true,
   },
   high: {
     dpr: [1, 1.65],
     shadows: true,
     shadowMapSize: 2048,
     drawDistance: 440,
-    grassCount: 1800,
+    grassCount: 4800,
     foliageDensity: 1.0,
     antialias: true,
-    waterMode: 'reflective',
+    waterMode: 'glossy',
     rainCount: 360,
     windSway: true,
+    envIntensity: 0.85,
+    anisotropy: 8,
+    vegetationLodDist: 165,
+    useHighDetailVehicleGlb: true,
   },
   ultra: {
     dpr: [1, 2.0],
     shadows: true,
     shadowMapSize: 2048,
     drawDistance: 520,
-    grassCount: 2400,
+    grassCount: 7200,
     foliageDensity: 1.0,
     antialias: true,
-    waterMode: 'reflective',
+    waterMode: 'glossy',
     rainCount: 550,
     windSway: true,
+    envIntensity: 1.0,
+    anisotropy: 16,
+    vegetationLodDist: 210,
+    useHighDetailVehicleGlb: true,
   },
 };
 
@@ -144,6 +164,9 @@ export const liveVehicleTransform = {
   z: 0,
   yaw: 0,
   speedMs: 0,
+  maxSpeedMs: 18.5,
+  isBraking: false,
+  kind: 'motorcycle' as 'motorcycle' | 'bicycle' | 'car',
 };
 
 // Mutable map of parked vehicle live positions for proximity enter prompts & minimap
@@ -169,8 +192,8 @@ const DEFAULT_PREFS: PersistedPreferences = {
   weatherMode: 'clear',
   mouseSensitivity: 1.0,
   invertY: false,
-  showFps: true,
-  showControls: true,
+  showFps: false,
+  showControls: false,
   masterVolume: 0.7,
   sfxVolume: 0.85,
   ambienceVolume: 0.6,
@@ -270,6 +293,7 @@ export interface GameState extends PersistedPreferences {
   telemetry: PlayerTelemetry;
 
   isMapOpen: boolean;
+  mapDestination: { x: number; z: number; label: string } | null;
   activeInteractable: InteractableInfo | null;
   interactionToast: { title: string; body: string } | null;
 
@@ -319,6 +343,7 @@ export interface GameState extends PersistedPreferences {
 
   toggleMap: () => void;
   setMapOpen: (open: boolean) => void;
+  setMapDestination: (dest: { x: number; z: number; label: string } | null) => void;
   setActiveInteractable: (item: InteractableInfo | null) => void;
   showInteractionToast: (title: string, body: string) => void;
   clearInteractionToast: () => void;
@@ -376,6 +401,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   ...initialPrefs,
 
   isMapOpen: false,
+  mapDestination: null,
   activeInteractable: null,
   interactionToast: null,
 
@@ -400,10 +426,17 @@ export const useGameStore = create<GameState>((set, get) => ({
   vehicleTelemetry: {
     vehicleId: null,
     vehicleName: '',
+    vehicleKind: 'motorcycle',
     speedKmh: 0,
     condition: 100,
     isBraking: false,
     isReversing: false,
+    driveState: 'IDLE',
+    gear: 0,
+    rpmNorm: 0,
+    surfaceLabel: 'Asphalt',
+    isWet: false,
+    canDismount: true,
   },
   vehicleResetSignal: 0,
   pendingExitPos: null,
@@ -603,10 +636,17 @@ export const useGameStore = create<GameState>((set, get) => ({
       vehicleTelemetry: {
         vehicleId,
         vehicleName: '',
+        vehicleKind: 'motorcycle',
         speedKmh: 0,
         condition: 100,
         isBraking: false,
         isReversing: false,
+        driveState: 'IDLE',
+        gear: 0,
+        rpmNorm: 0,
+        surfaceLabel: 'Asphalt',
+        isWet: false,
+        canDismount: true,
       },
     }),
 
@@ -618,10 +658,17 @@ export const useGameStore = create<GameState>((set, get) => ({
       vehicleTelemetry: {
         vehicleId: null,
         vehicleName: '',
+        vehicleKind: 'motorcycle',
         speedKmh: 0,
         condition: 100,
         isBraking: false,
         isReversing: false,
+        driveState: 'IDLE',
+        gear: 0,
+        rpmNorm: 0,
+        surfaceLabel: 'Asphalt',
+        isWet: false,
+        canDismount: true,
       },
     }),
 
@@ -656,6 +703,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   closeDialogue: () => set({ activeDialogue: null }),
 
   setFullscreen: (isFullscreen) => set({ isFullscreen }),
+  setMapDestination: (mapDestination) => set({ mapDestination }),
   setFps: (fps) => set({ fps }),
   setStamina: (stamina) => set({ stamina }),
   setHealth: (health) => set({ health }),

@@ -232,30 +232,27 @@ export const CAMPUS_INTERACTABLES: WorldInteractable[] = [
   },
   {
     id: 'library_board',
-    title: 'Library Noticeboard',
-    prompt: 'Read Library Timings',
-    description:
-      'Central Library (Provisional): 9:00 AM – 6:00 PM. Engineering textbooks, NPTEL reference shelves & quiet reading tables.',
+    title: 'Central Library',
+    prompt: 'Read library hours',
+    description: 'Open 9:00 AM – 6:00 PM. Engineering textbooks, reference shelves, and reading tables.',
     actionType: 'info',
     position: [-14, 1.4, -83.5],
     radius: 3.0,
   },
   {
     id: 'canteen_menu',
-    title: 'Canteen Menu Board',
-    prompt: 'View Canteen Menu',
-    description:
-      'Today at Campus Canteen (Provisional): Tea ₹10 • Samosa ₹12 • Veg Thali ₹60 • Maggi ₹30 • Cold Drink ₹20.',
+    title: 'Campus Canteen',
+    prompt: 'View canteen menu',
+    description: 'Tea ₹10 • Samosa ₹12 • Veg Thali ₹60 • Maggi ₹30 • Cold Drink ₹20.',
     actionType: 'info',
     position: [60.2, 1.4, 28],
     radius: 3.0,
   },
   {
     id: 'hostel_board',
-    title: 'Hostel Noticeboard',
-    prompt: 'Read Hostel Guidelines',
-    description:
-      'Boys Hostel 1 (Provisional Room G-101): Mess timings, quiet study hours (10 PM), and maintenance contact info.',
+    title: 'Boys Hostel 1',
+    prompt: 'Read hostel notice',
+    description: 'Room G-101 notice: Quiet hours begin at 10:00 PM. Contact warden desk for maintenance.',
     actionType: 'info',
     position: [54.8, 1.4, -11.4],
     radius: 2.6,
@@ -407,7 +404,7 @@ export const Interactables: React.FC = () => {
         setActiveInteractable({
           id: sitKey,
           title: state.sittingState.label,
-          prompt: 'Stand Up',
+          prompt: 'Stand up',
           description: '',
           actionType: 'sit',
         });

@@ -22,6 +22,7 @@ import {
   useGameStore,
 } from '../src/state/gameStore';
 import { campusMaterials } from '../src/assets/campusMaterials';
+import { createPondRippleTexture } from '../src/world/PondWater';
 import { formatCampusTime, getTimePeriod } from '../src/simulation/campusClock';
 
 // 1. Graphics preset validation (low, medium, high, ultra)
@@ -31,12 +32,17 @@ for (const q of qualities) {
   assert.ok(p, `Missing preset for ${q}`);
   assert.ok(p.shadowMapSize >= 512, `${q} shadowMapSize invalid`);
   assert.ok(p.drawDistance >= 180, `${q} drawDistance invalid`);
-  assert.ok(['static', 'ripples', 'reflective'].includes(p.waterMode));
+  assert.ok(['static', 'ripples', 'glossy'].includes(p.waterMode));
   assert.ok(p.rainCount >= 0, `${q} rainCount invalid`);
+  assert.ok(p.envIntensity > 0 && p.envIntensity <= 1.0, `${q} envIntensity invalid`);
+  assert.ok(p.anisotropy >= 1, `${q} anisotropy invalid`);
+  assert.ok(p.vegetationLodDist >= 60, `${q} vegetationLodDist invalid`);
 }
 assert.equal(QUALITY_PRESETS.low.waterMode, 'static');
+assert.equal(QUALITY_PRESETS.low.useHighDetailVehicleGlb, false);
+assert.equal(QUALITY_PRESETS.medium.useHighDetailVehicleGlb, true);
 assert.equal(QUALITY_PRESETS.low.rainCount, 0);
-assert.equal(QUALITY_PRESETS.ultra.waterMode, 'reflective');
+assert.equal(QUALITY_PRESETS.ultra.waterMode, 'glossy');
 assert.ok(QUALITY_PRESETS.ultra.rainCount > QUALITY_PRESETS.low.rainCount);
 console.log('PASS: Graphics preset validation (low, medium, high, ultra)');
 
@@ -103,4 +109,10 @@ assert.equal(getTimePeriod(13), 'afternoon');
 assert.equal(getTimePeriod(18), 'evening');
 assert.equal(getTimePeriod(22), 'night');
 assert.equal(formatCampusTime(9 * 60 + 30).formatted, '09:30 AM');
-console.log('PASS: Simulation clock & day/night period configuration');
+// 6. Pond ripple texture creation & repeated disposal lifecycle
+for (let cycle = 0; cycle < 3; cycle++) {
+  const pondTex = createPondRippleTexture();
+  assert.ok(pondTex, 'Expected pond ripple texture');
+  pondTex.dispose();
+}
+console.log('PASS: Pond ripple texture creation & repeated disposal lifecycle');

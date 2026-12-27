@@ -24,3 +24,5 @@ docs/reference-photos/*.jpeg
 docs/reference-photos/*.png
 docs/reference-photos/*.heic
 docs/reference-photos/*.raw
+
+*.tsbuildinfo

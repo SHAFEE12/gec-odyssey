@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
@@ -26,6 +26,12 @@ export const WeatherSystem: React.FC = () => {
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     return geo;
   }, [count]);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
 
   useFrame((_, delta) => {
     if (count === 0 || phase !== 'playing' || !pointsRef.current) return;

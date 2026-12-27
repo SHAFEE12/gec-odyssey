@@ -1,6 +1,6 @@
 import React from 'react';
 import * as THREE from 'three';
-import { useCharacterStore } from '../character/characterStore';
+import { SeatedAvatarRider } from './VehicleGltfViews';
 
 interface BicycleMeshProps {
   accentColor: string;
@@ -11,6 +11,9 @@ interface BicycleMeshProps {
   steerPivotRef: React.RefObject<THREE.Group>;
   tiltGroupRef: React.RefObject<THREE.Group>;
   pedalCrankRef: React.RefObject<THREE.Group>;
+  riderRef: React.RefObject<THREE.Group>;
+  leftLegRef: React.RefObject<THREE.Group>;
+  rightLegRef: React.RefObject<THREE.Group>;
 }
 
 /**
@@ -27,8 +30,8 @@ export const BicycleMesh: React.FC<BicycleMeshProps> = ({
   steerPivotRef,
   tiltGroupRef,
   pedalCrankRef,
+  riderRef,
 }) => {
-  const appearance = useCharacterStore((s) => s.appearance);
   return (
     <group ref={tiltGroupRef} position={[0, -0.56, 0]}>
       {/* Rear Wheel */}
@@ -114,35 +117,15 @@ export const BicycleMesh: React.FC<BicycleMeshProps> = ({
         </mesh>
       </group>
 
-      {/* Seated Rider (uses player's live customized appearance) */}
+      {/* Seated Avatar Rider (uses player's rigged GLB with pedal sync) */}
       {isDriven && (
-        <group position={[0, 0.62, -0.2]}>
-          <mesh position={[0, 0.56, 0.1]} rotation={[0.32, 0, 0]} castShadow>
-            <boxGeometry args={[0.36, 0.5, 0.2]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
-          {appearance.backpackStyle !== 'none' && (
-            <mesh position={[0, 0.6, -0.06]} rotation={[0.32, 0, 0]}>
-              <boxGeometry args={[0.26, 0.36, 0.12]} />
-              <meshStandardMaterial color={appearance.backpackColor} roughness={0.85} />
-            </mesh>
-          )}
-          <mesh position={[0, 0.94, 0.2]} castShadow>
-            <sphereGeometry args={[0.16, 12, 12]} />
-            <meshStandardMaterial color={appearance.skinColor} roughness={0.75} />
-          </mesh>
-          <mesh position={[0, 1.0, 0.19]}>
-            <sphereGeometry args={[0.17, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
-            <meshStandardMaterial color={appearance.hairColor} roughness={0.9} />
-          </mesh>
-          <mesh position={[-0.2, 0.58, 0.32]} rotation={[1.05, 0, -0.15]}>
-            <boxGeometry args={[0.1, 0.44, 0.1]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
-          <mesh position={[0.2, 0.58, 0.32]} rotation={[1.05, 0, 0.15]}>
-            <boxGeometry args={[0.1, 0.44, 0.1]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
+        <group ref={riderRef}>
+          <SeatedAvatarRider
+            offset={[0, 0.14, -0.22]}
+            mode="ride_bike"
+            steerPivotRef={steerPivotRef}
+            pedalCrankRef={pedalCrankRef}
+          />
         </group>
       )}
     </group>

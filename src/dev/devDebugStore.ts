@@ -30,12 +30,14 @@ interface DevDebugState {
   showPhysicsColliders: boolean;
   showNpcGraph: boolean;
   showInteractZones: boolean;
+  showRacingDiagnostics: boolean;
   selectedSpawnId: string;
 
   toggleOpen: () => void;
   togglePhysicsColliders: () => void;
   toggleNpcGraph: () => void;
   toggleInteractZones: () => void;
+  toggleRacingDiagnostics: () => void;
   setSelectedSpawnId: (id: string) => void;
 }
 
@@ -44,11 +46,13 @@ export const useDevDebugStore = create<DevDebugState>((set) => ({
   showPhysicsColliders: false,
   showNpcGraph: false,
   showInteractZones: false,
+  showRacingDiagnostics: false,
   selectedSpawnId: 'badminton',
 
   toggleOpen: () => set((s) => ({ isOpen: !s.isOpen })),
   togglePhysicsColliders: () => set((s) => ({ showPhysicsColliders: !s.showPhysicsColliders })),
   toggleNpcGraph: () => set((s) => ({ showNpcGraph: !s.showNpcGraph })),
   toggleInteractZones: () => set((s) => ({ showInteractZones: !s.showInteractZones })),
+  toggleRacingDiagnostics: () => set((s) => ({ showRacingDiagnostics: !s.showRacingDiagnostics })),
   setSelectedSpawnId: (selectedSpawnId) => set({ selectedSpawnId }),
 }));

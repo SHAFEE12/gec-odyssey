@@ -1,9 +1,18 @@
 import { InitTimings, perfMonitor } from '../engine/perfMonitor';
 import { GraphicsQuality, WeatherMode } from '../state/gameStore';
 
+export type BenchmarkCategory =
+  | 'static_location'
+  | 'active_driving'
+  | 'active_badminton'
+  | 'npc_heavy'
+  | 'weather';
+
 export interface BenchmarkScenario {
   id: string;
   label: string;
+  category: BenchmarkCategory;
+  measuredActivity: string;
   position: [number, number, number];
   simHour: number;
   weather: WeatherMode;
@@ -13,7 +22,9 @@ export interface BenchmarkScenario {
 export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   {
     id: 'main_gate',
-    label: 'Main Gate',
+    label: 'Main Gate (Static)',
+    category: 'static_location',
+    measuredActivity: 'Static camera & campus world at Main Entrance Gate',
     position: [0, 1.5, 68],
     simHour: 9,
     weather: 'clear',
@@ -21,7 +32,9 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'campus_plaza',
-    label: 'Campus Plaza',
+    label: 'Campus Plaza (Static)',
+    category: 'static_location',
+    measuredActivity: 'Static camera & central plaza with parked vehicles',
     position: [0, 1.5, 52],
     simHour: 13,
     weather: 'clear',
@@ -29,7 +42,9 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'admin_interior',
-    label: 'Admin Block Interior (GF)',
+    label: 'Admin Block Interior GF (Static)',
+    category: 'static_location',
+    measuredActivity: 'Static indoor view inside Admin Block ground-floor corridor',
     position: [0, 1.5, 41.2],
     simHour: 11,
     weather: 'clear',
@@ -37,7 +52,9 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'first_floor_classroom',
-    label: 'First-Floor Classroom / Landing',
+    label: 'First-Floor Classroom (Static)',
+    category: 'static_location',
+    measuredActivity: 'Static indoor view on Admin Block first-floor wing',
     position: [-36.0, 5.4, 37.2],
     simHour: 11,
     weather: 'clear',
@@ -45,7 +62,9 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'pond_vegetation',
-    label: 'Pond & Vegetation',
+    label: 'Pond & Vegetation (Static)',
+    category: 'static_location',
+    measuredActivity: 'Static camera overlooking pond water & instanced vegetation',
     position: [-26, 1.5, -28],
     simHour: 15,
     weather: 'clear',
@@ -53,15 +72,19 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'motorcycle_driving',
-    label: 'Motorcycle Parking / Road',
+    label: 'Motorcycle Driving (Active)',
+    category: 'active_driving',
+    measuredActivity: 'Active motorcycle driving with synthetic W/A/D inputs (dev-only)',
     position: [4, 1.5, 58],
     simHour: 14,
     weather: 'clear',
-    notes: 'Main ring road & vehicle parking bay',
+    notes: 'Mounts moto_gate_1 and drives with controlled steering/throttle inputs',
   },
   {
     id: 'npc_heavy',
-    label: 'NPC-Heavy Courtyard',
+    label: 'NPC-Heavy Courtyard (Simulation)',
+    category: 'npc_heavy',
+    measuredActivity: 'Morning courtyard with autonomous A* NPC crowd simulation',
     position: [-8, 1.5, 46],
     simHour: 10,
     weather: 'clear',
@@ -69,15 +92,19 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'badminton_match',
-    label: 'Badminton Court',
+    label: 'Badminton Match (Active)',
+    category: 'active_badminton',
+    measuredActivity: 'Active badminton match vs AI with synthetic serve inputs (dev-only)',
     position: [21, 1.5, 31.2],
     simHour: 16,
     weather: 'clear',
-    notes: 'Badminton courtyard & opponent AI area',
+    notes: 'Starts live match vs AI opponent on South Badminton Court',
   },
   {
     id: 'night_environment',
-    label: 'Night Environment',
+    label: 'Night Environment (Weather/Lighting)',
+    category: 'weather',
+    measuredActivity: 'Nighttime lighting, streetlights, point lights & night fog',
     position: [0, 1.5, 58],
     simHour: 22,
     weather: 'clear',
@@ -85,11 +112,23 @@ export const BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   },
   {
     id: 'rain_weather',
-    label: 'Rain Weather',
+    label: 'Rain Weather (Weather)',
+    category: 'weather',
+    measuredActivity: 'GPU rain particle system + overcast fog',
     position: [0, 1.5, 56],
     simHour: 14,
     weather: 'rain',
     notes: 'GPU rain particles + overcast fog',
+  },
+  {
+    id: 'competitive_race_moto',
+    label: 'Competitive Moto Race (Active)',
+    category: 'active_driving',
+    measuredActivity: 'Active Ring Road GP (1 player + 3 AI motorcycles, progression-isolated)',
+    position: [-5.5, 1.5, 69.6],
+    simHour: 14,
+    weather: 'clear',
+    notes: 'Mounts moto_gate_1 and starts Ring Road GP vs 3 AI opponents (dev-only)',
   },
 ];
 
@@ -104,6 +143,9 @@ export interface BenchmarkFrameSample {
 
 export interface BenchmarkResult {
   scenarioId: string;
+  category: BenchmarkCategory;
+  measuredActivity: string;
+  progressionIsolated: boolean;
   quality: GraphicsQuality;
   weather: WeatherMode;
   durationSec: number;
@@ -141,8 +183,10 @@ export function computeBenchmarkStats(
   scenarioId: string,
   quality: GraphicsQuality,
   weather: WeatherMode,
-  durationSec: number
+  durationSec: number,
+  progressionIsolated = true
 ): BenchmarkResult {
+  const scenario = BENCHMARK_SCENARIOS.find((s) => s.id === scenarioId);
   const frameMs = samples.map((s) => Math.max(0.1, s.frameTimeMs));
   const sorted = [...frameMs].sort((a, b) => a - b);
   const avgMs =
@@ -160,6 +204,9 @@ export function computeBenchmarkStats(
 
   return {
     scenarioId,
+    category: scenario?.category ?? 'static_location',
+    measuredActivity: scenario?.measuredActivity ?? 'Custom benchmark run',
+    progressionIsolated,
     quality,
     weather,
     durationSec,

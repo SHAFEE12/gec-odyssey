@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import { assetManager } from '../assets/assetManager';
+import { campusMaterials } from '../assets/campusMaterials';
 import {
   BookshelfProp,
   CeilingTubeLight,
@@ -11,9 +12,8 @@ import {
   WallBox,
 } from './InteriorComponents';
 
-const CREAM = '#e7dfd0';
+const CREAM = '#dfd5c5';
 const MAROON = '#7d2621';
-const TERRACOTTA = '#a96248';
 
 interface ModularInteriorProps {
   detailsLoaded: boolean;
@@ -32,9 +32,8 @@ export const HostelRoomInterior: React.FC<ModularInteriorProps> = ({ detailsLoad
       {/* Upper stories solid cap (y: 4.2 -> 15.0) */}
       <RigidBody type="fixed" colliders={false}>
         <CuboidCollider args={[4, 5.4, 14]} position={[55, 9.6, -24]} />
-        <mesh position={[55, 9.6, -24]} castShadow receiveShadow>
+        <mesh position={[55, 9.6, -24]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[8, 10.8, 28]} />
-          <meshStandardMaterial color={CREAM} roughness={0.85} />
         </mesh>
         <mesh position={[55, 14.65, -24]}>
           <boxGeometry args={[8.25, 0.7, 28.25]} />
@@ -96,19 +95,31 @@ export const LibraryInterior: React.FC<ModularInteriorProps> = ({ detailsLoaded 
       {/* Upper cap (y: 4.2 -> 11.0) */}
       <RigidBody type="fixed" colliders={false}>
         <CuboidCollider args={[15, 3.4, 7]} position={[-14, 7.6, -78]} />
-        <mesh position={[-14, 7.6, -78]} castShadow receiveShadow>
+        <mesh position={[-14, 7.6, -78]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[30, 6.8, 14]} />
-          <meshStandardMaterial color={CREAM} roughness={0.85} />
         </mesh>
-        <mesh position={[-14, 10.65, -78]}>
+        <mesh position={[-14, 10.65, -78]} material={campusMaterials.getTerracottaMaterial()}>
           <boxGeometry args={[30.25, 0.7, 14.25]} />
-          <meshStandardMaterial color={TERRACOTTA} roughness={0.8} />
         </mesh>
         <mesh position={[-14, 11.45, -78]} rotation={[-0.18, 0, 0]}>
           <boxGeometry args={[21, 0.15, 8.5]} />
           <meshStandardMaterial map={solarTex} roughness={0.35} metalness={0.4} />
         </mesh>
       </RigidBody>
+      {/* Library south facade windows & chhajja sunshades */}
+      {[-24, -19.5, -8.5, -4].map((wx) => (
+        <group key={`lib_win_${wx}`} position={[wx, 7.4, -70.94]}>
+          <mesh material={campusMaterials.getMetalMaterial()}>
+            <boxGeometry args={[2.5, 1.8, 0.12]} />
+          </mesh>
+          <mesh position={[0, 0, 0.05]} material={campusMaterials.getGlassMaterial()}>
+            <planeGeometry args={[2.25, 1.55]} />
+          </mesh>
+          <mesh position={[0, 0.96, 0.22]} material={campusMaterials.getWallCreamMaterial()}>
+            <boxGeometry args={[2.75, 0.14, 0.5]} />
+          </mesh>
+        </group>
+      ))}
 
       {/* Hollow Ground Floor Walls */}
       <WallBox position={[-14, 2.1, -84.8]} size={[30, 4.2, 0.4]} color={CREAM} castShadow />
@@ -164,13 +175,24 @@ export const CanteenInterior: React.FC<ModularInteriorProps> = ({ detailsLoaded 
       {/* Upper hall & sloped solar roof (y: 4.2 -> 8.4) */}
       <RigidBody type="fixed" colliders={false}>
         <CuboidCollider args={[11, 2.1, 8]} position={[60, 6.3, 28]} />
-        <mesh position={[60, 6.3, 28]} castShadow receiveShadow>
+        <mesh position={[60, 6.3, 28]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[22, 4.2, 16]} />
-          <meshStandardMaterial color={CREAM} roughness={0.85} />
+        </mesh>
+        <mesh position={[60, 8.15, 28]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[22.3, 0.5, 16.3]} />
         </mesh>
         <mesh position={[60, 9.2, 28]} rotation={[0.12, 0, 0]} castShadow>
           <boxGeometry args={[23, 0.5, 17]} />
           <meshStandardMaterial map={solarTex} roughness={0.35} metalness={0.45} />
+        </mesh>
+        {/* Plinth base & architectural pilasters around Workshop / Canteen */}
+        <mesh position={[60, 0.45, 28]} receiveShadow>
+          <boxGeometry args={[22.14, 0.9, 16.14]} />
+          <meshStandardMaterial color="#3c3e42" roughness={0.9} />
+        </mesh>
+        <mesh position={[60, 4.2, 28]}>
+          <boxGeometry args={[22.14, 0.28, 16.14]} />
+          <meshStandardMaterial color="#e6dfd2" roughness={0.82} />
         </mesh>
         {/* Red entrance canopy */}
         <mesh position={[48.2, 3.2, 28]} castShadow>
@@ -178,6 +200,33 @@ export const CanteenInterior: React.FC<ModularInteriorProps> = ({ detailsLoaded 
           <meshStandardMaterial color={MAROON} roughness={0.75} />
         </mesh>
       </RigidBody>
+      {/* Clerestory & hall windows breaking up South & West Workshop walls */}
+      {[53, 58, 63, 68].map((wx) => (
+        <group key={`ws_s_${wx}`} position={[wx, 5.8, 36.04]}>
+          <mesh material={campusMaterials.getMetalMaterial()}>
+            <boxGeometry args={[2.6, 1.5, 0.12]} />
+          </mesh>
+          <mesh position={[0, 0, 0.06]} material={campusMaterials.getGlassMaterial()}>
+            <planeGeometry args={[2.35, 1.25]} />
+          </mesh>
+          <mesh position={[0, 0.84, 0.22]} material={campusMaterials.getWallCreamMaterial()}>
+            <boxGeometry args={[2.8, 0.14, 0.48]} />
+          </mesh>
+        </group>
+      ))}
+      {[23, 28, 33].map((wz) => (
+        <group key={`ws_w_${wz}`} position={[48.96, 5.8, wz]} rotation={[0, -Math.PI / 2, 0]}>
+          <mesh material={campusMaterials.getMetalMaterial()}>
+            <boxGeometry args={[2.6, 1.5, 0.12]} />
+          </mesh>
+          <mesh position={[0, 0, 0.06]} material={campusMaterials.getGlassMaterial()}>
+            <planeGeometry args={[2.35, 1.25]} />
+          </mesh>
+          <mesh position={[0, 0.84, 0.22]} material={campusMaterials.getWallCreamMaterial()}>
+            <boxGeometry args={[2.8, 0.14, 0.48]} />
+          </mesh>
+        </group>
+      ))}
 
       {/* Solid East Workshop half (X: [62, 71]) */}
       <WallBox position={[66.5, 2.1, 28]} size={[9, 4.2, 16]} color={CREAM} castShadow />

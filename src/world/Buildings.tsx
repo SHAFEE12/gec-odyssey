@@ -1,6 +1,7 @@
 import React from 'react';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import { assetManager } from '../assets/assetManager';
+import { campusMaterials } from '../assets/campusMaterials';
 import { AdminBlockInterior } from '../interiors/AdminBlockInterior';
 import {
   CanteenInterior,
@@ -32,31 +33,39 @@ const CampusWing: React.FC<WingProps> = ({
 }) => {
   const [w, h, d] = size;
   const solarTex = React.useMemo(() => assetManager.getSolarPanelTexture(), []);
+  const wallMat = color === CREAM ? campusMaterials.getWallCreamMaterial() : undefined;
+  const trimMat = accentColor === TERRACOTTA ? campusMaterials.getTerracottaMaterial() : undefined;
 
   return (
     <RigidBody type="fixed" colliders={false}>
       <CuboidCollider args={[w / 2, h / 2, d / 2]} position={position} />
       <group position={position}>
-        {/* Main body */}
-        <mesh castShadow receiveShadow>
+        {/* Main body (plaster PBR texture instead of flat solid white) */}
+        <mesh castShadow receiveShadow material={wallMat}>
           <boxGeometry args={[w, h, d]} />
-          <meshStandardMaterial color={color} roughness={0.85} />
+          {!wallMat && <meshStandardMaterial color={color} roughness={0.88} />}
         </mesh>
         {/* Dark plinth base */}
         <mesh position={[0, -h / 2 + 0.45, 0]} receiveShadow>
-          <boxGeometry args={[w + 0.12, 0.9, d + 0.12]} />
+          <boxGeometry args={[w + 0.14, 0.9, d + 0.14]} />
           <meshStandardMaterial color={DARK_BASE} roughness={0.9} />
         </mesh>
         {/* Top terracotta parapet trim */}
-        <mesh position={[0, h / 2 - 0.35, 0]}>
-          <boxGeometry args={[w + 0.25, 0.7, d + 0.25]} />
-          <meshStandardMaterial color={accentColor} roughness={0.8} />
+        <mesh position={[0, h / 2 - 0.35, 0]} material={trimMat}>
+          <boxGeometry args={[w + 0.28, 0.72, d + 0.28]} />
+          {!trimMat && <meshStandardMaterial color={accentColor} roughness={0.8} />}
         </mesh>
-        {/* Horizontal floor band */}
+        {/* Horizontal floor belt courses */}
         <mesh position={[0, 0, 0]}>
-          <boxGeometry args={[w + 0.08, 0.35, d + 0.08]} />
-          <meshStandardMaterial color="#f2ece1" roughness={0.8} />
+          <boxGeometry args={[w + 0.12, 0.32, d + 0.12]} />
+          <meshStandardMaterial color="#e6dfd2" roughness={0.82} />
         </mesh>
+        {h >= 14 && (
+          <mesh position={[0, h * 0.22, 0]}>
+            <boxGeometry args={[w + 0.12, 0.28, d + 0.12]} />
+            <meshStandardMaterial color="#e6dfd2" roughness={0.82} />
+          </mesh>
+        )}
         {/* Optional rooftop solar array */}
         {withSolar && (
           <mesh position={[0, h / 2 + 0.45, 0]} rotation={[-0.18, 0, 0]}>
@@ -213,38 +222,48 @@ export const Buildings: React.FC = () => {
       <CampusWing position={[22, 6.5, -78]} size={[16, 13, 14]} accentColor={MAROON} />
 
       {/* =========================================================
-          7. PERIMETER BOUNDARY WALL (with entrance gate gap)
+          7. PERIMETER BOUNDARY WALL (with entrance gate gap & anti-tunneling colliders)
           ========================================================= */}
       <RigidBody type="fixed" colliders={false}>
         {/* South Wall Left */}
-        <CuboidCollider args={[48, 1.5, 0.4]} position={[-55.5, 1.5, 74]} />
-        <mesh position={[-55.5, 1.5, 74]} castShadow receiveShadow>
+        <CuboidCollider args={[48, 2.2, 0.9]} position={[-55.5, 2.0, 74]} />
+        <mesh position={[-55.5, 1.5, 74]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[96, 3, 0.8]} />
-          <meshStandardMaterial color={CREAM} roughness={0.9} />
+        </mesh>
+        <mesh position={[-55.5, 3.06, 74]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[96.2, 0.16, 0.95]} />
         </mesh>
         {/* South Wall Right */}
-        <CuboidCollider args={[48, 1.5, 0.4]} position={[55.5, 1.5, 74]} />
-        <mesh position={[55.5, 1.5, 74]} castShadow receiveShadow>
+        <CuboidCollider args={[48, 2.2, 0.9]} position={[55.5, 2.0, 74]} />
+        <mesh position={[55.5, 1.5, 74]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[96, 3, 0.8]} />
-          <meshStandardMaterial color={CREAM} roughness={0.9} />
+        </mesh>
+        <mesh position={[55.5, 3.06, 74]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[96.2, 0.16, 0.95]} />
         </mesh>
         {/* North Wall */}
-        <CuboidCollider args={[104, 1.5, 0.4]} position={[0, 1.5, -95]} />
-        <mesh position={[0, 1.5, -95]} castShadow receiveShadow>
+        <CuboidCollider args={[104, 2.2, 0.9]} position={[0, 2.0, -95]} />
+        <mesh position={[0, 1.5, -95]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[208, 3, 0.8]} />
-          <meshStandardMaterial color={CREAM} roughness={0.9} />
+        </mesh>
+        <mesh position={[0, 3.06, -95]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[208.2, 0.16, 0.95]} />
         </mesh>
         {/* West Wall */}
-        <CuboidCollider args={[0.4, 1.5, 84.5]} position={[-103.5, 1.5, -10.5]} />
-        <mesh position={[-103.5, 1.5, -10.5]} castShadow receiveShadow>
+        <CuboidCollider args={[0.9, 2.2, 84.5]} position={[-103.5, 2.0, -10.5]} />
+        <mesh position={[-103.5, 1.5, -10.5]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[0.8, 3, 169]} />
-          <meshStandardMaterial color={CREAM} roughness={0.9} />
+        </mesh>
+        <mesh position={[-103.5, 3.06, -10.5]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[0.95, 0.16, 169.2]} />
         </mesh>
         {/* East Wall */}
-        <CuboidCollider args={[0.4, 1.5, 84.5]} position={[103.5, 1.5, -10.5]} />
-        <mesh position={[103.5, 1.5, -10.5]} castShadow receiveShadow>
+        <CuboidCollider args={[0.9, 2.2, 84.5]} position={[103.5, 2.0, -10.5]} />
+        <mesh position={[103.5, 1.5, -10.5]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[0.8, 3, 169]} />
-          <meshStandardMaterial color={CREAM} roughness={0.9} />
+        </mesh>
+        <mesh position={[103.5, 3.06, -10.5]} material={campusMaterials.getTerracottaMaterial()}>
+          <boxGeometry args={[0.95, 0.16, 169.2]} />
         </mesh>
       </RigidBody>
     </group>

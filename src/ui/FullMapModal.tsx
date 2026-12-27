@@ -5,242 +5,372 @@ import {
   CAMPUS_LANDMARKS,
   CAMPUS_POND_2D,
   CAMPUS_ROADS_2D,
+  resolveCampusZone,
 } from '../world/campusLayout';
 import {
   INTERIOR_PORTALS_2D,
   INTERIOR_ROOMS_2D,
 } from '../interiors/interiorLayouts';
-
-const MAP_W = 680;
-const MAP_H = 560;
-const SCALE = 2.55;
-const ORIGIN_X = MAP_W / 2;
-const ORIGIN_Y = MAP_H / 2 + 12;
+import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
+import { useProgressionStore } from '../missions/progressionStore';
 
 export const FullMapModal: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const setMapOpen = useGameStore((s) => s.setMapOpen);
   const telemetry = useGameStore((s) => s.telemetry);
   const currentInterior = useGameStore((s) => s.currentInterior);
+  const mapDestination = useGameStore((s) => s.mapDestination);
+  const setMapDestination = useGameStore((s) => s.setMapDestination);
+
   const [selectedFloor, setSelectedFloor] = useState<0 | 1>(currentInterior.floor);
+  const [zoom, setZoom] = useState(1.0);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0 });
+
+  useEffect(() => {
+    const onResize = () => setPan((p) => ({ ...p }));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#152018';
-    ctx.fillRect(0, 0, MAP_W, MAP_H);
+    const baseScale = Math.min(w / 250, h / 215);
+    const scale = baseScale * zoom;
+    const originX = w / 2 + pan.x;
+    const originY = h / 2 + 12 + pan.y;
 
-    // Subtle grid
-    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    // Deep obsidian-pine cartographic background
+    ctx.fillStyle = '#0d1310';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle survey gridlines
+    ctx.strokeStyle = 'rgba(234, 231, 223, 0.03)';
     ctx.lineWidth = 1;
-    for (let x = 0; x < MAP_W; x += 34) {
+    const step = 20 * scale;
+    const startGx = ((originX % step) + step) % step;
+    const startGy = ((originY % step) + step) % step;
+    for (let x = startGx; x < w; x += step) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, MAP_H);
+      ctx.lineTo(x, h);
       ctx.stroke();
     }
-    for (let y = 0; y < MAP_H; y += 34) {
+    for (let y = startGy; y < h; y += step) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(MAP_W, y);
+      ctx.lineTo(w, y);
       ctx.stroke();
     }
 
-    // Boundary wall
-    ctx.strokeStyle = '#d8cfc0';
-    ctx.lineWidth = 2;
+    // Campus perimeter wall outline
+    ctx.strokeStyle = 'rgba(172, 149, 112, 0.38)';
+    ctx.lineWidth = 1.4;
     ctx.strokeRect(
-      ORIGIN_X + -104 * SCALE,
-      ORIGIN_Y + -95 * SCALE,
-      208 * SCALE,
-      169 * SCALE
+      originX + -104 * scale,
+      originY + -95 * scale,
+      208 * scale,
+      169 * scale
     );
 
-    // Roads
-    ctx.fillStyle = '#4c545f';
+    // Roads (architectural graphite corridors + thin curb edge)
     for (const r of CAMPUS_ROADS_2D) {
-      ctx.fillRect(
-        ORIGIN_X + (r.x - r.w / 2) * SCALE,
-        ORIGIN_Y + (r.z - r.d / 2) * SCALE,
-        r.w * SCALE,
-        r.d * SCALE
-      );
+      const rx = originX + (r.x - r.w / 2) * scale;
+      const ry = originY + (r.z - r.d / 2) * scale;
+      ctx.fillStyle = '#1b201d';
+      ctx.fillRect(rx, ry, r.w * scale, r.d * scale);
+      ctx.strokeStyle = 'rgba(115, 121, 112, 0.32)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(rx, ry, r.w * scale, r.d * scale);
     }
 
-    // Pond
-    ctx.fillStyle = '#287264';
+    // Campus Pond
+    const pondX = originX + CAMPUS_POND_2D.x * scale;
+    const pondY = originY + CAMPUS_POND_2D.z * scale;
+    const pondR = CAMPUS_POND_2D.radius * scale;
+    ctx.fillStyle = '#162725';
     ctx.beginPath();
-    ctx.arc(
-      ORIGIN_X + CAMPUS_POND_2D.x * SCALE,
-      ORIGIN_Y + CAMPUS_POND_2D.z * SCALE,
-      CAMPUS_POND_2D.radius * SCALE,
-      0,
-      Math.PI * 2
-    );
+    ctx.arc(pondX, pondY, pondR, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(172, 149, 112, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
-    // Exterior Buildings
+    // Buildings & Courtyards
     for (const b of CAMPUS_BUILDINGS_2D) {
-      if (b.kind === 'playground') ctx.fillStyle = '#55683a';
-      else if (b.kind === 'courtyard') ctx.fillStyle = '#32663c';
-      else if (b.kind === 'hostel') ctx.fillStyle = '#a4604a';
-      else if (b.kind === 'workshop') ctx.fillStyle = '#5b728b';
-      else ctx.fillStyle = '#b9b1a3';
+      const bx = originX + (b.x - b.w / 2) * scale;
+      const by = originY + (b.z - b.d / 2) * scale;
+      const bw = b.w * scale;
+      const bd = b.d * scale;
 
-      ctx.fillRect(
-        ORIGIN_X + (b.x - b.w / 2) * SCALE,
-        ORIGIN_Y + (b.z - b.d / 2) * SCALE,
-        b.w * SCALE,
-        b.d * SCALE
-      );
+      if (b.kind === 'playground' || b.kind === 'courtyard') {
+        ctx.fillStyle = '#131a15';
+        ctx.fillRect(bx, by, bw, bd);
+        ctx.strokeStyle = 'rgba(115, 121, 112, 0.28)';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(bx, by, bw, bd);
+        continue;
+      }
+
+      ctx.fillStyle = '#202521';
+      ctx.fillRect(bx, by, bw, bd);
+      ctx.strokeStyle = 'rgba(234, 231, 223, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, by, bw, bd);
     }
 
-    // Interior Rooms Overlay for selectedFloor
-    ctx.font = 'bold 7.5px "Segoe UI", sans-serif';
+    // Interior Rooms for selected floor
+    ctx.font = '500 9px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'center';
     for (const r of INTERIOR_ROOMS_2D) {
       if (r.floor !== selectedFloor) continue;
-      const rx = ORIGIN_X + (r.x - r.w / 2) * SCALE;
-      const ry = ORIGIN_Y + (r.z - r.d / 2) * SCALE;
-      if (r.kind === 'stair') ctx.fillStyle = 'rgba(245, 158, 11, 0.72)';
-      else if (r.kind === 'lab') ctx.fillStyle = 'rgba(59, 130, 246, 0.6)';
-      else if (r.kind === 'classroom') ctx.fillStyle = 'rgba(16, 185, 129, 0.55)';
-      else if (r.kind === 'reception') ctx.fillStyle = 'rgba(217, 107, 67, 0.6)';
-      else if (r.kind === 'library') ctx.fillStyle = 'rgba(14, 165, 233, 0.6)';
-      else if (r.kind === 'canteen') ctx.fillStyle = 'rgba(249, 115, 22, 0.6)';
-      else if (r.kind === 'hostel') ctx.fillStyle = 'rgba(168, 85, 247, 0.6)';
-      else if (r.kind === 'corridor') ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-      else ctx.fillStyle = 'rgba(250, 240, 220, 0.55)';
+      const rx = originX + (r.x - r.w / 2) * scale;
+      const ry = originY + (r.z - r.d / 2) * scale;
+      ctx.fillStyle =
+        r.kind === 'stair'
+          ? 'rgba(172, 149, 112, 0.22)'
+          : r.kind === 'corridor'
+            ? 'rgba(234, 231, 223, 0.06)'
+            : 'rgba(234, 231, 223, 0.12)';
+      ctx.fillRect(rx, ry, r.w * scale, r.d * scale);
+      ctx.strokeStyle = 'rgba(234, 231, 223, 0.25)';
+      ctx.lineWidth = 0.7;
+      ctx.strokeRect(rx, ry, r.w * scale, r.d * scale);
 
-      ctx.fillRect(rx, ry, r.w * SCALE, r.d * SCALE);
-      ctx.strokeStyle = 'rgba(14,19,24,0.85)';
-      ctx.lineWidth = 0.8;
-      ctx.strokeRect(rx, ry, r.w * SCALE, r.d * SCALE);
-
-      if (r.kind !== 'corridor') {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(r.shortLabel, ORIGIN_X + r.x * SCALE, ORIGIN_Y + r.z * SCALE + 3);
+      if (r.kind !== 'corridor' && zoom >= 1.55) {
+        ctx.fillStyle = 'rgba(234, 231, 223, 0.78)';
+        ctx.fillText(r.shortLabel, originX + r.x * scale, originY + r.z * scale + 3);
       }
     }
 
-    // Entrances/Exits (green) & Staircases (amber)
+    // Entrances & Staircases
     for (const p of INTERIOR_PORTALS_2D) {
       if (p.floor !== selectedFloor) continue;
-      const lx = ORIGIN_X + p.x * SCALE;
-      const ly = ORIGIN_Y + p.z * SCALE;
-      ctx.fillStyle = p.kind === 'stair' ? '#f59e0b' : '#22c55e';
+      const lx = originX + p.x * scale;
+      const ly = originY + p.z * scale;
+      ctx.fillStyle = p.kind === 'stair' ? '#ac9570' : '#737970';
       ctx.beginPath();
-      ctx.arc(lx, ly, 4.2, 0, Math.PI * 2);
+      ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#0e1318';
+    }
+
+    // Race Start Locations
+    ctx.font = '500 10px "Plus Jakarta Sans", sans-serif';
+    for (const race of CAMPUS_RACES) {
+      const rx = originX + race.startPos[0] * scale;
+      const ry = originY + race.startPos[2] * scale;
+      ctx.strokeStyle = '#ac9570';
       ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Outdoor Landmark Markers
-    ctx.font = 'bold 10px "Segoe UI", sans-serif';
+    // Building & Landmark Labels (with clear typography & zero overlaps at default zoom)
     for (const lm of CAMPUS_LANDMARKS) {
-      const lx = ORIGIN_X + lm.x * SCALE;
-      const ly = ORIGIN_Y + lm.z * SCALE;
-      ctx.fillStyle = lm.color;
+      const lx = originX + lm.x * scale;
+      const ly = originY + lm.z * scale;
+      ctx.fillStyle = '#ac9570';
       ctx.beginPath();
-      ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+      ctx.arc(lx, ly, 3, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#0e1318';
-      ctx.lineWidth = 1.4;
+
+      const labelY = lm.id === 'lm_admin' ? ly + 15 : ly - 8;
+      ctx.fillStyle = '#eae7df';
+      ctx.fillText(lm.name, lx, labelY);
+    }
+
+    // Active mission objective marker
+    const prog = useProgressionStore.getState();
+    const story = MISSIONS[0];
+    if (prog.missionStatuses[story.id] === 'ACTIVE') {
+      const done = prog.completedObjectives[story.id] ?? [];
+      const nextObj = story.objectives.find((o) => !done.includes(o.id));
+      if (nextObj?.marker) {
+        const mx = originX + nextObj.marker[0] * scale;
+        const my = originY + nextObj.marker[1] * scale;
+        ctx.strokeStyle = 'rgba(172, 149, 112, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ac9570';
+        ctx.beginPath();
+        ctx.arc(mx, my, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Selected Destination Waypoint
+    if (mapDestination) {
+      const dx = originX + mapDestination.x * scale;
+      const dy = originY + mapDestination.z * scale;
+      ctx.strokeStyle = '#eae7df';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(dx, dy, 8, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = '#f3efe8';
-      ctx.fillText(lm.shortLabel, lx, ly - 8);
+      ctx.fillStyle = '#ac9570';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#eae7df';
+      ctx.fillText(mapDestination.label, dx, dy - 12);
     }
 
     // Player Marker
-    const px = ORIGIN_X + livePlayerTransform.x * SCALE;
-    const py = ORIGIN_Y + livePlayerTransform.z * SCALE;
+    const px = originX + livePlayerTransform.x * scale;
+    const py = originY + livePlayerTransform.z * scale;
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(-livePlayerTransform.yaw + Math.PI);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#d96b43';
-    ctx.lineWidth = 2;
+    ctx.fillStyle = '#eae7df';
+    ctx.strokeStyle = '#101211';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(0, -10);
-    ctx.lineTo(7, 7);
-    ctx.lineTo(0, 3);
-    ctx.lineTo(-7, 7);
+    ctx.moveTo(0, -9);
+    ctx.lineTo(6, 6);
+    ctx.lineTo(0, 2.8);
+    ctx.lineTo(-6, 6);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-  }, [telemetry, selectedFloor]);
+  }, [telemetry, selectedFloor, zoom, pan, mapDestination]);
 
-  const floorLabel = currentInterior.buildingId
-    ? `${currentInterior.buildingName} • ${currentInterior.floor === 1 ? '1ST FLOOR' : 'GROUND FLOOR'}`
-    : 'OUTDOOR CAMPUS';
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    setZoom((z) => Math.max(0.75, Math.min(3.2, Number((z * factor).toFixed(3)))));
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: pan.x,
+      origPanY: pan.y,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 4) {
+      dragRef.current.moved = true;
+    }
+    setPan({ x: dragRef.current.origPanX + dx, y: dragRef.current.origPanY + dy });
+  };
+
+  const handleMouseUp = (e: React.MouseEvent) => {
+    const wasClick = dragRef.current.active && !dragRef.current.moved;
+    dragRef.current.active = false;
+    if (wasClick) {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const scale = Math.min(w / 250, h / 215) * zoom;
+      const originX = w / 2 + pan.x;
+      const originY = h / 2 + 12 + pan.y;
+      const wx = (e.clientX - originX) / scale;
+      const wz = (e.clientY - originY) / scale;
+      if (Math.abs(wx) <= 105 && wz >= -96 && wz <= 76) {
+        setMapDestination({ x: wx, z: wz, label: resolveCampusZone(wx, wz) });
+      }
+    }
+  };
 
   return (
-    <div className="game-screen fullmap-screen">
-      <div className="fullmap-panel">
-        <div className="fullmap-header">
-          <div>
-            <div className="game-badge">{floorLabel.toUpperCase()}</div>
-            <h2 className="fullmap-title">ZONE: {telemetry.zone.toUpperCase()}</h2>
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <div className="segmented">
-              <button
-                className={`seg-btn ${selectedFloor === 0 ? 'active' : ''}`}
-                onClick={() => setSelectedFloor(0)}
-              >
-                GF
-              </button>
-              <button
-                className={`seg-btn ${selectedFloor === 1 ? 'active' : ''}`}
-                onClick={() => setSelectedFloor(1)}
-              >
-                1F
-              </button>
-            </div>
-            <button className="btn-secondary" onClick={() => setMapOpen(false)}>
-              CLOSE [M]
-            </button>
-          </div>
-        </div>
+    <div className="game-screen fullmap-fullscreen" role="dialog" aria-modal="true" aria-label="Campus Map">
+      <canvas
+        ref={canvasRef}
+        className="fullmap-viewport-canvas"
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          dragRef.current.active = false;
+        }}
+      />
 
-        <canvas ref={canvasRef} width={MAP_W} height={MAP_H} className="fullmap-canvas" />
-
-        <div className="fullmap-legend">
-          <span className="legend-item">
-            <i style={{ background: '#22c55e' }} />
-            Entrances / Exits
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#f59e0b' }} />
-            Staircases (GF ↔ 1F)
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#3b82f6' }} />
-            Computer Labs
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#10b981' }} />
-            Classrooms
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#0ea5e9' }} />
-            Library
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#f97316' }} />
-            Canteen
-          </span>
-          <span className="legend-item">
-            <i style={{ background: '#a855f7' }} />
-            Hostel Room
-          </span>
+      <div className="fullmap-top-left">
+        <div className="fullmap-kicker">
+          {currentInterior.buildingId
+            ? `${currentInterior.buildingName} · ${selectedFloor === 1 ? '1st Floor' : 'Ground Floor'}`
+            : 'GEC Sheikhpura Campus'}
         </div>
+        <h2 className="fullmap-zone-title">{telemetry.zone}</h2>
+      </div>
+
+      <div className="fullmap-top-right">
+        <div className="aaa-choice-group">
+          <button
+            className={`aaa-choice ${selectedFloor === 0 ? 'active' : ''}`}
+            onClick={() => setSelectedFloor(0)}
+          >
+            Ground
+          </button>
+          <button
+            className={`aaa-choice ${selectedFloor === 1 ? 'active' : ''}`}
+            onClick={() => setSelectedFloor(1)}
+          >
+            First
+          </button>
+        </div>
+        <div className="aaa-choice-group">
+          <button className="aaa-choice" onClick={() => setZoom((z) => Math.min(3.2, z * 1.2))}>
+            +
+          </button>
+          <button className="aaa-choice" onClick={() => setZoom((z) => Math.max(0.75, z * 0.83))}>
+            &minus;
+          </button>
+          <button
+            className="aaa-choice"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+          >
+            Reset
+          </button>
+        </div>
+        {mapDestination && (
+          <button className="aaa-choice" onClick={() => setMapDestination(null)}>
+            Clear pin
+          </button>
+        )}
+        <button className="aaa-choice active" onClick={() => setMapOpen(false)}>
+          Close [M]
+        </button>
+      </div>
+
+      <div className="fullmap-bottom-legend">
+        <span><i style={{ background: '#eae7df' }} /> You</span>
+        <span><i style={{ background: '#ac9570' }} /> Objective / Race / Stairs</span>
+        <span><i style={{ background: '#737970' }} /> Entrances</span>
+        <span className="legend-hint">Drag to pan &bull; Scroll to zoom &bull; Click to set destination</span>
       </div>
     </div>
   );

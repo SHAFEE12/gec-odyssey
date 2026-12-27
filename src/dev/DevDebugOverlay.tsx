@@ -4,6 +4,7 @@ import { liveCampusClock, formatCampusTime } from '../simulation/campusClock';
 import { useGameStore } from '../state/gameStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { useProgressionStore } from '../missions/progressionStore';
+import { useRaceStore } from '../racing/raceStore';
 import {
   BENCHMARK_SCENARIOS,
   BenchmarkFrameSample,
@@ -31,6 +32,8 @@ export const DevDebugOverlay: React.FC = () => {
   const toggleNpcGraph = useDevDebugStore((s) => s.toggleNpcGraph);
   const showInteractZones = useDevDebugStore((s) => s.showInteractZones);
   const toggleInteractZones = useDevDebugStore((s) => s.toggleInteractZones);
+  const showRacingDiagnostics = useDevDebugStore((s) => s.showRacingDiagnostics);
+  const toggleRacingDiagnostics = useDevDebugStore((s) => s.toggleRacingDiagnostics);
   const selectedSpawnId = useDevDebugStore((s) => s.selectedSpawnId);
   const setSelectedSpawnId = useDevDebugStore((s) => s.setSelectedSpawnId);
 
@@ -44,6 +47,8 @@ export const DevDebugOverlay: React.FC = () => {
   const weatherMode = useGameStore((s) => s.weatherMode);
   const setWeatherMode = useGameStore((s) => s.setWeatherMode);
   const matchState = useBadmintonStore((s) => s.matchState);
+  const compRaceState = useRaceStore((s) => s.raceState);
+  const compParticipants = useRaceStore((s) => s.participants);
 
   const [scenarioId, setScenarioId] = useState<string>(BENCHMARK_SCENARIOS[0].id);
   const [benchActive, setBenchActive] = useState(false);
@@ -53,8 +58,51 @@ export const DevDebugOverlay: React.FC = () => {
   const benchSamplesRef = useRef<BenchmarkFrameSample[]>([]);
   const longTasksRef = useRef(0);
 
+  const clearBenchmarkInputs = () => {
+    for (const code of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space']) {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true }));
+    }
+  };
+
+  const setupBenchmarkScenario = (scId: string, isolateProgression: boolean) => {
+    const sc = BENCHMARK_SCENARIOS.find((s) => s.id === scId);
+    if (!sc) return;
+
+    const prog = useProgressionStore.getState();
+    prog.setBenchmarkIsolation(isolateProgression);
+    prog.cancelRace();
+    useBadmintonStore.getState().setBenchmarkIsolation(isolateProgression);
+
+    const gs = useGameStore.getState();
+    if (gs.playerMode === 'DRIVING') {
+      gs.exitVehicle(sc.position);
+      gs.clearPendingExitPos();
+    }
+    gs.standUp();
+    gs.closeDialogue();
+    gs.setMapOpen(false);
+    useBadmintonStore.getState().exitMatch();
+
+    liveCampusClock.totalMinutes = sc.simHour * 60;
+    setClockDisplay(formatCampusTime(liveCampusClock.totalMinutes));
+    setWeatherMode(sc.weather);
+    devPendingReposition.pos = [...sc.position];
+
+    if (sc.category === 'active_driving') {
+      gs.enterVehicle('moto_gate_1');
+      if (sc.id === 'competitive_race_moto') {
+        useRaceStore.getState().prepareRace('race_ring_road_moto_gp', 'normal');
+      }
+    } else if (sc.category === 'active_badminton') {
+      useBadmintonStore.getState().startMatch();
+    }
+  };
+
   useEffect(() => {
     if (!benchActive) return;
+    const activeSc = BENCHMARK_SCENARIOS.find((s) => s.id === scenarioId);
+    setupBenchmarkScenario(scenarioId, true);
+
     benchSamplesRef.current = [];
     longTasksRef.current = 0;
     const startMs = performance.now();
@@ -73,14 +121,40 @@ export const DevDebugOverlay: React.FC = () => {
       }
     }
 
+    let tickCount = 0;
     const sampleTimer = window.setInterval(() => {
+      tickCount += 1;
       const now = performance.now();
       benchSamplesRef.current.push(captureCurrentPerfSample());
+
+      // Controlled dev-only synthetic inputs for active gameplay benchmarks
+      if (activeSc?.category === 'active_driving') {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true }));
+        const steerPhase = tickCount % 16;
+        if (steerPhase < 6) {
+          window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+          window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', bubbles: true }));
+        } else if (steerPhase >= 8 && steerPhase < 14) {
+          window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', bubbles: true }));
+          window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD', bubbles: true }));
+        } else {
+          window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', bubbles: true }));
+          window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', bubbles: true }));
+        }
+      } else if (activeSc?.category === 'active_badminton') {
+        const bm = useBadmintonStore.getState();
+        if (bm.matchState === 'SERVING' && bm.server === 'player') {
+          window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+          window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+        }
+      }
+
       const rem = Math.max(0, Math.ceil((endMs - now) / 1000));
       setBenchRemaining(rem);
       if (now >= endMs) {
         window.clearInterval(sampleTimer);
         observer?.disconnect();
+        clearBenchmarkInputs();
         const result = computeBenchmarkStats(
           benchSamplesRef.current,
           longTasksRef.current,
@@ -88,8 +162,17 @@ export const DevDebugOverlay: React.FC = () => {
           scenarioId,
           graphicsQuality,
           weatherMode,
-          benchDuration
+          benchDuration,
+          true
         );
+        if (activeSc?.category === 'active_badminton') {
+          useBadmintonStore.getState().exitMatch();
+        }
+        if (activeSc?.id === 'competitive_race_moto') {
+          useRaceStore.getState().cancelRace('Benchmark ended.');
+        }
+        useBadmintonStore.getState().setBenchmarkIsolation(false);
+        useProgressionStore.getState().setBenchmarkIsolation(false);
         setLastBenchResult(result);
         setBenchActive(false);
       }
@@ -98,6 +181,9 @@ export const DevDebugOverlay: React.FC = () => {
     return () => {
       window.clearInterval(sampleTimer);
       observer?.disconnect();
+      clearBenchmarkInputs();
+      useBadmintonStore.getState().setBenchmarkIsolation(false);
+      useProgressionStore.getState().setBenchmarkIsolation(false);
     };
   }, [benchActive, benchDuration, scenarioId, graphicsQuality, weatherMode]);
 
@@ -236,8 +322,31 @@ export const DevDebugOverlay: React.FC = () => {
           >
             ZONES
           </button>
+          <button
+            className={`seg-btn ${showRacingDiagnostics ? 'active' : ''}`}
+            onClick={toggleRacingDiagnostics}
+          >
+            RACE LINE
+          </button>
         </div>
       </div>
+
+      {showRacingDiagnostics && compParticipants.length > 0 && (
+        <div className="dev-debug-section">
+          <label>Racing Diagnostics ({compRaceState})</label>
+          <div style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.4 }}>
+            {compParticipants.map((p) => (
+              <div key={p.id}>
+                <b>#{p.rank} {p.name}</b> • L{p.lap} CP{p.nextCheckpointIndex + 1} •{' '}
+                {Math.round(p.speedMs * 3.6)} km/h
+                {!p.isPlayer && (
+                  <> • tgt {Math.round(p.aiTargetSpeedMs * 3.6)} • steer {p.aiSteerInput.toFixed(2)} • {p.aiState} (rec:{p.recoveryCount})</>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="dev-debug-section">
         <label>Benchmark (Dev Only)</label>
@@ -257,14 +366,7 @@ export const DevDebugOverlay: React.FC = () => {
           <button
             className="seg-btn"
             disabled={benchActive}
-            onClick={() => {
-              const sc = BENCHMARK_SCENARIOS.find((s) => s.id === scenarioId);
-              if (!sc) return;
-              liveCampusClock.totalMinutes = sc.simHour * 60;
-              setClockDisplay(formatCampusTime(liveCampusClock.totalMinutes));
-              setWeatherMode(sc.weather);
-              devPendingReposition.pos = [...sc.position];
-            }}
+            onClick={() => setupBenchmarkScenario(scenarioId, true)}
           >
             SETUP
           </button>
@@ -306,9 +408,14 @@ export const DevDebugOverlay: React.FC = () => {
         </div>
         {lastBenchResult && !benchActive && (
           <div style={{ marginTop: 6, fontSize: 11, color: '#cbd5e1' }}>
-            Avg {lastBenchResult.avgFps} FPS • Med {lastBenchResult.medianFps} • 1% Low{' '}
-            {lastBenchResult.onePercentLowFps} • p95 {lastBenchResult.frameTimeMs.p95}ms •{' '}
-            {lastBenchResult.drawCallsAvg} DC
+            <div>
+              <b>{lastBenchResult.category}</b> • {lastBenchResult.measuredActivity}
+            </div>
+            <div>
+              Avg {lastBenchResult.avgFps} FPS • Med {lastBenchResult.medianFps} • 1% Low{' '}
+              {lastBenchResult.onePercentLowFps} • p95 {lastBenchResult.frameTimeMs.p95}ms •{' '}
+              {lastBenchResult.drawCallsAvg} DC
+            </div>
           </div>
         )}
       </div>

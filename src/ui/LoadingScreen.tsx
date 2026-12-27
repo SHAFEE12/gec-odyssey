@@ -1,53 +1,56 @@
 import React from 'react';
 import { LoadingStage, useGameStore } from '../state/gameStore';
 
-const STAGE_LABELS: Record<LoadingStage, string> = {
-  idle: 'IDLE',
-  engine_init: 'ENGINE INITIALIZATION',
-  physics_init: 'PHYSICS INITIALIZATION',
-  essential_assets: 'ESSENTIAL ASSETS',
-  optional_assets: 'OPTIONAL ASSETS',
-  shader_prep: 'SHADER PREPARATION',
-  ready: 'READY',
-  error: 'INITIALIZATION ERROR',
+const STAGE_COPY: Record<LoadingStage, string> = {
+  idle: 'Preparing...',
+  engine_init: 'Preparing campus',
+  physics_init: 'Setting up world',
+  essential_assets: 'Loading materials',
+  optional_assets: 'Loading vehicles and props',
+  shader_prep: 'Finalizing lighting',
+  ready: 'Ready',
+  error: 'Unable to load campus',
 };
 
 export const LoadingScreen: React.FC = () => {
   const stage = useGameStore((s) => s.loadingStage);
   const progress = useGameStore((s) => s.loadingProgress);
-  const message = useGameStore((s) => s.loadingMessage);
   const loadingError = useGameStore((s) => s.loadingError);
   const startGame = useGameStore((s) => s.startGame);
   const returnToMenu = useGameStore((s) => s.returnToMenu);
 
   return (
     <div className="game-screen loading-screen">
-      <div className="loading-card">
-        <div className="game-badge">{STAGE_LABELS[stage]}</div>
-        <h2 className="loading-title">GEC-ODYSSEY</h2>
+      <div className="loading-backdrop" />
+      <div className="loading-content">
+        <div className="brand-lockup centered">
+          <span className="brand-kicker">GEC</span>
+          <h2 className="brand-wordmark small">ODYSSEY</h2>
+          <span className="brand-location">SHEIKHPURA</span>
+        </div>
 
         {loadingError ? (
-          <div style={{ marginTop: 12 }}>
-            <p style={{ color: '#fca5a5', fontSize: 13, marginBottom: 14 }}>{loadingError}</p>
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-              <button className="btn-primary" onClick={startGame}>
-                RETRY
+          <div className="loading-error">
+            <p className="loading-error-msg">{loadingError}</p>
+            <div className="loading-error-actions">
+              <button className="aaa-choice active" onClick={startGame}>
+                Retry
               </button>
-              <button className="btn-secondary" onClick={returnToMenu}>
-                MAIN MENU
+              <button className="aaa-choice" onClick={returnToMenu}>
+                Main menu
               </button>
             </div>
           </div>
         ) : (
-          <>
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${progress}%` }} />
+          <div className="loading-meter">
+            <div className="loading-track">
+              <div className="loading-fill" style={{ width: `${progress}%` }} />
             </div>
             <div className="loading-meta">
-              <span>{message}</span>
+              <span>{STAGE_COPY[stage]}</span>
               <span>{progress}%</span>
             </div>
-          </>
+          </div>
         )}
       </div>
     </div>

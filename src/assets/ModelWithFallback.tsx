@@ -1,6 +1,13 @@
-import React, { Component, Suspense, useEffect, useMemo } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { getCampusAsset } from './campusAssetRegistry';
+import { CharacterAnimationState } from '../character/characterTypes';
+import {
+  hasRiggedSkeleton,
+  SkeletalAnimationController,
+} from '../character/skeletalAnimationAdapter';
 
 interface ErrorBoundaryProps {
   fallback: React.ReactNode;
@@ -35,22 +42,60 @@ interface GltfAssetProps {
   position?: [number, number, number];
   rotation?: [number, number, number];
   scale?: [number, number, number];
+  animationState?: CharacterAnimationState;
+  animationSpeedScale?: number;
+  clipOverrides?: Partial<Record<CharacterAnimationState, string>>;
 }
 
-const GltfModelMesh: React.FC<GltfAssetProps> = ({ url, position, rotation, scale }) => {
+const GltfModelMesh: React.FC<GltfAssetProps> = ({
+  url,
+  position,
+  rotation,
+  scale,
+  animationState,
+  animationSpeedScale = 1.0,
+  clipOverrides,
+}) => {
   const gltf = useGLTF(url);
-  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const mixerCtrlRef = useRef<SkeletalAnimationController | null>(null);
+
+  const isRigged = useMemo(() => hasRiggedSkeleton(gltf.scene), [gltf.scene]);
+  const cloned = useMemo(
+    () => (isRigged ? cloneSkinned(gltf.scene) : gltf.scene.clone(true)),
+    [gltf.scene, isRigged]
+  );
+
+  // Initialize THREE.AnimationMixer only when GLB actually carries a skeleton + clips
+  useEffect(() => {
+    if (!isRigged || !gltf.animations || gltf.animations.length === 0) {
+      mixerCtrlRef.current = null;
+      return;
+    }
+    const ctrl = new SkeletalAnimationController(cloned, gltf.animations, clipOverrides);
+    mixerCtrlRef.current = ctrl;
+    if (animationState) {
+      ctrl.setState(animationState, 0.12, animationSpeedScale);
+    }
+    return () => {
+      ctrl.dispose();
+      mixerCtrlRef.current = null;
+    };
+  }, [cloned, gltf.animations, isRigged, clipOverrides]);
 
   useEffect(() => {
-    return () => {
-      // Release cloned scene references when unloaded
-      cloned.traverse((obj) => {
-        if ('geometry' in obj && obj.geometry && typeof (obj.geometry as { dispose?: () => void }).dispose === 'function') {
-          (obj.geometry as { dispose: () => void }).dispose();
-        }
-      });
-    };
-  }, [cloned]);
+    if (animationState && mixerCtrlRef.current) {
+      mixerCtrlRef.current.setState(animationState, 0.18, animationSpeedScale);
+    }
+  }, [animationState, animationSpeedScale]);
+
+  useFrame((_, delta) => {
+    if (mixerCtrlRef.current) {
+      mixerCtrlRef.current.update(delta);
+    }
+  });
+
+  // Do NOT dispose geometries/materials here: Object3D.clone() and SkeletonUtils.clone()
+  // share them with useGLTF's cache. Only dispose per-instance AnimationMixer above.
 
   return (
     <primitive
@@ -67,14 +112,27 @@ interface ModelWithFallbackProps {
   assetId: string;
   /** Existing procedural geometry rendered when no GLB URL is configured or loading fails */
   fallback: React.ReactNode;
+  /** Optional logical character animation state for rigged GLB models */
+  animationState?: CharacterAnimationState;
+  /** Optional playback speed scale for velocity-matched animations */
+  animationSpeedScale?: number;
+  /** Optional per-asset clip name override mapping */
+  clipOverrides?: Partial<Record<CharacterAnimationState, string>>;
 }
 
 /**
  * Seamlessly renders an imported GLB/GLTF model when registered in
- * `CAMPUS_ASSET_REGISTRY` with a valid `modelUrl`. Falls back immediately
- * to the existing procedural geometry if unset, still loading, or failed.
+ * `CAMPUS_ASSET_REGISTRY` with a valid `modelUrl`. Automatically attaches a
+ * `THREE.AnimationMixer` adapter if the GLB contains a skeleton and clips.
+ * Falls back immediately to procedural geometry if unset, still loading, or failed.
  */
-export const ModelWithFallback: React.FC<ModelWithFallbackProps> = ({ assetId, fallback }) => {
+export const ModelWithFallback: React.FC<ModelWithFallbackProps> = ({
+  assetId,
+  fallback,
+  animationState,
+  animationSpeedScale,
+  clipOverrides,
+}) => {
   const entry = getCampusAsset(assetId);
 
   if (!entry || !entry.modelUrl) {
@@ -89,6 +147,9 @@ export const ModelWithFallback: React.FC<ModelWithFallbackProps> = ({ assetId, f
           position={entry.transform.position}
           rotation={entry.transform.rotation}
           scale={entry.transform.scale}
+          animationState={animationState}
+          animationSpeedScale={animationSpeedScale}
+          clipOverrides={clipOverrides}
         />
       </Suspense>
     </ModelErrorBoundary>

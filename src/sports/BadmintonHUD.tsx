@@ -22,83 +22,80 @@ export const BadmintonHUD: React.FC = () => {
 
   return (
     <div className="sport-hud-layer">
-      {/* Top Scoreboard */}
-      <div className="sport-scoreboard">
-        <div className="score-side">
-          <span className="score-label">
-            YOU {server === 'player' ? '• SERVE' : ''}
+      {/* Broadcast-style Top Scorebug */}
+      <div className="sport-scorebug">
+        <div className="scorebug-side">
+          <span className="scorebug-name">
+            You {server === 'player' ? '· Serve' : ''}
           </span>
           <b>{playerScore}</b>
         </div>
-        <div className="score-center">
-          <div className="sport-title">GEC BADMINTON</div>
-          <div className="sport-state">{matchState.replace(/_/g, ' ')}</div>
-          <div className="segmented" style={{ marginTop: 4 }}>
+
+        <div className="scorebug-center">
+          <div className="scorebug-title">Badminton</div>
+          <div className="aaa-choice-group" style={{ marginTop: 4 }}>
             {difficulties.map((d) => (
               <button
                 key={d}
-                className={`seg-btn ${difficulty === d ? 'active' : ''}`}
+                className={`aaa-choice ${difficulty === d ? 'active' : ''}`}
                 onClick={() => setDifficulty(d)}
               >
-                {BADMINTON_DIFFICULTIES[d].label.toUpperCase()}
+                {BADMINTON_DIFFICULTIES[d].label}
               </button>
             ))}
           </div>
         </div>
-        <div className="score-side">
-          <span className="score-label">
-            NPC {server === 'opponent' ? '• SERVE' : ''}
+
+        <div className="scorebug-side">
+          <span className="scorebug-name">
+            Opponent {server === 'opponent' ? '· Serve' : ''}
           </span>
           <b>{opponentScore}</b>
         </div>
       </div>
 
-      {/* Countdown or Point Banner */}
       {matchState === 'COUNTDOWN' && (
-        <div className="sport-banner">{countdownSec}</div>
+        <div className="sport-call">{countdownSec}</div>
       )}
       {matchState === 'POINT_SCORED' && pointMessage && (
-        <div className="sport-banner small">{pointMessage}</div>
+        <div className="sport-call small">{pointMessage}</div>
       )}
       {matchState === 'SERVING' && server === 'player' && (
-        <div className="sport-banner small">PRESS [SPACE] TO SERVE</div>
+        <div className="sport-call small">Press Space to serve</div>
       )}
 
-      {/* Victory / Defeat Overlay */}
+      {/* Match Results */}
       {matchState === 'COMPLETED' && (
-        <div className="game-screen pause-screen">
-          <div className="pause-panel" style={{ textAlign: 'center' }}>
-            <div className="game-badge">MATCH COMPLETE</div>
-            <h2 className="pause-title">
-              {winner === 'player' ? 'VICTORY!' : 'DEFEAT'}
+        <div className="aaa-overlay" role="dialog" aria-modal="true" aria-label="Match Result">
+          <div className="aaa-modal" style={{ maxWidth: 400, textAlign: 'center' }}>
+            <div className="journal-subhead">Match Complete</div>
+            <h2 className="aaa-modal-title" style={{ marginTop: 4 }}>
+              {winner === 'player' ? 'Match Won' : 'Match Lost'}
             </h2>
-            <p style={{ fontSize: 15, color: '#e2e8f0' }}>
-              Final Score: <b>{playerScore}</b> – <b>{opponentScore}</b>
+            <p className="aaa-mono-val" style={{ fontSize: 22, color: '#eae7df', margin: '10px 0 4px' }}>
+              {playerScore} &ndash; {opponentScore}
             </p>
-            <p style={{ fontSize: 12, color: '#94a3b8' }}>
-              Record: {stats.wins} Wins • {stats.losses} Losses ({stats.matchesPlayed} played)
+            <p className="journal-item-copy">
+              {stats.wins} Wins &middot; {stats.losses} Losses
             </p>
-            <div className="pause-section">
-              <button className="btn-primary" onClick={startMatch}>
-                REMATCH
+            <div className="results-actions" style={{ justifyContent: 'center', marginTop: 16 }}>
+              <button className="aaa-choice active" onClick={startMatch}>
+                Rematch
               </button>
-              <button className="btn-secondary" onClick={exitMatch}>
-                EXIT COURT
+              <button className="aaa-choice" onClick={exitMatch}>
+                Leave court
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Bottom Controls Strip */}
-      <div className="sport-controls">
-        <span><b>WASD</b> Move</span>
-        <span><b>SHIFT</b> Dash</span>
-        <span><b>SPACE</b> Serve</span>
-        <span><b>LMB</b> Shot</span>
-        <span><b>RMB</b> Smash</span>
-        <button className="seg-btn" onClick={exitMatch}>
-          EXIT COURT
+      <div className="sport-footer">
+        <span>Move: WASD</span>
+        <span>&middot;</span>
+        <span>Swing: Space / Click</span>
+        <button className="aaa-text-btn muted" onClick={exitMatch} style={{ marginLeft: 12 }}>
+          Leave court [E]
         </button>
       </div>
     </div>
