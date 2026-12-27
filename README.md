@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # GEC-ODYSSEY (`v0.1.0-alpha`)
 
 An **independent student-created** browser-based 3D open-world campus exploration game inspired by **Government Engineering College Sheikhpura, Bihar, India**, built with React, TypeScript, Three.js, React Three Fiber, Rapier Physics, and Zustand.
@@ -39,7 +38,7 @@ npm run preview  # Preview production build locally
 ```
 
 **Deploying to Vercel**:
-1. Ensure `d:\projects\gec-odyssey` is initialized as its own Git repository (currently `.git` sits in the parent `d:\projects\` folder) or deploy directly from this folder via `vercel`.
+1. Deploy directly from `d:\projects\gec-odyssey` (which now has its own `.git` repository; verify and clean up any leftover parent `d:\projects\.git` tracking separately).
 2. Framework Preset: **Vite** | Build Command: `npm run build` | Output Directory: `dist`.
 3. [vercel.json](file:///d:/projects/gec-odyssey/vercel.json) configures `model/gltf-binary` MIME type for `.glb` assets and immutable caching for hashed `/assets/*.js|css` chunks.
 4. Optional: Set `VITE_FEEDBACK_URL` in Vercel Environment Variables to link an external feedback form from the Start Screen's **ALPHA INFO & FEEDBACK** modal.
@@ -51,6 +50,3 @@ npm run preview  # Preview production build locally
 - [docs/PERFORMANCE_REPORT.md](file:///d:/projects/gec-odyssey/docs/PERFORMANCE_REPORT.md)
 - [docs/REGRESSION_BACKLOG.md](file:///d:/projects/gec-odyssey/docs/REGRESSION_BACKLOG.md)
 - [public/assets/LICENSES.md](file:///d:/projects/gec-odyssey/public/assets/LICENSES.md)
-=======
-# gec-odyssey
->>>>>>> 3f79458eb08c4970ed473bbd91df3f61b2c91b80

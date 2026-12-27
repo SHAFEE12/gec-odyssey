@@ -1,9 +1,33 @@
 import React, { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { livePlayerTransform, useGameStore } from '../state/gameStore';
+import {
+  livePlayerTransform,
+  liveVehiclePositions,
+  liveVehicleTransform,
+  useGameStore,
+} from '../state/gameStore';
 import { liveCampusClock } from '../simulation/campusClock';
+import {
+  computeCharacterPose,
+  computeStrideCadence,
+  createNeutralPose,
+  lerpCharacterPose,
+} from '../character/characterAnimator';
+import {
+  applyPoseToJoints,
+  CharacterJointRefs,
+} from '../character/StylizedCharacterMesh';
 import { CAMPUS_WAYPOINTS, findPathAStar } from './campusWaypoints';
+import { isPointNearRingRoad } from '../racing/raceTracks';
+import { liveRaceRuntime } from '../racing/raceStore';
+import {
+  computeNpcSteering,
+  NpcObstacle,
+  NpcSteeringOutput,
+  resolveStuckRecoveryStage,
+  shouldNpcGreetPlayer,
+} from './npcSteering';
 import { liveNpcPositions } from './npcState';
 import { NpcBehaviorState, NpcConfig } from './npcTypes';
 import { NpcMesh } from './NpcMesh';
@@ -22,12 +46,23 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
 
+  const joints: CharacterJointRefs = {
+    bodyRig: bodyRef,
+    leftLeg: leftLegRef,
+    rightLeg: rightLegRef,
+    leftKnee: leftKneeRef,
+    rightKnee: rightKneeRef,
+    leftArm: leftArmRef,
+    rightArm: rightArmRef,
+  };
+
   const phase = useGameStore((s) => s.phase);
   const activeDialogueNpcId = useGameStore((s) => s.activeDialogue?.npcId ?? null);
 
   const spawnWp = CAMPUS_WAYPOINTS[config.spawnWaypoint] ?? CAMPUS_WAYPOINTS.plaza_center;
   const posRef = useRef({ x: spawnWp.x, y: spawnWp.y, z: spawnWp.z });
   const yawRef = useRef(0);
+  const currentSpeedRef = useRef(0);
   const curWpIdRef = useRef(spawnWp.id);
   const targetWpIdRef = useRef(spawnWp.id);
   const pathRef = useRef<string[]>([]);
@@ -37,8 +72,25 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const idleTimeRef = useRef(Math.random() * 10);
   const stuckTimerRef = useRef(0);
   const lastDistRef = useRef(Infinity);
-  const schedTimerRef = useRef(Math.random() * 1.0); // stagger schedule checks across NPCs
+  const schedTimerRef = useRef(Math.random() * 1.0); // stagger schedule checks
   const animTimerRef = useRef(0);
+  const farSimTimerRef = useRef(Math.random() * 0.25);
+
+  // Reusable pose & steering scratch objects (zero per-frame heap allocations)
+  const currentPoseRef = useRef(createNeutralPose());
+  const targetPoseRef = useRef(createNeutralPose());
+  const obstaclesScratchRef = useRef<NpcObstacle[]>([]);
+  const steerScratchRef = useRef<NpcSteeringOutput>({
+    dirX: 0,
+    dirZ: 0,
+    targetSpeed: 0,
+    shouldWait: false,
+    avoiding: false,
+    avoidBias: 0,
+  });
+
+  // Deterministic subtle speed variation per NPC (±8%)
+  const speedVariation = useRef(0.92 + ((config.id.length * 17) % 16) / 100);
 
   useEffect(() => {
     liveNpcPositions[config.id] = {
@@ -60,12 +112,10 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
 
   useFrame((_, delta) => {
     if (phase !== 'playing') return;
-    const dt = Math.min(delta, 0.05);
+    const rawDt = Math.min(delta, 0.05);
     const p = posRef.current;
 
     const isTalking = activeDialogueNpcId === config.id;
-
-    // Distance-based LOD: background simulation ALWAYS runs; visual mesh hides past 72m
     const distToPlayer = Math.hypot(livePlayerTransform.x - p.x, livePlayerTransform.z - p.z);
     const isVisible = distToPlayer < 72 || isTalking;
     const isMidRange = distToPlayer >= 36;
@@ -73,7 +123,16 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
       rootRef.current.visible = isVisible;
     }
 
-    // Check daily schedule every 1.0s
+    // Throttle simulation frequency for distant culled NPCs (> 72m)
+    let dt = rawDt;
+    if (!isVisible) {
+      farSimTimerRef.current += rawDt;
+      if (farSimTimerRef.current < 0.25) return;
+      dt = Math.min(farSimTimerRef.current, 0.25);
+      farSimTimerRef.current = 0;
+    }
+
+    // 1. Daily schedule evaluation every 1.0s
     schedTimerRef.current += dt;
     if (schedTimerRef.current >= 1.0) {
       schedTimerRef.current = 0;
@@ -97,38 +156,120 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
       }
     }
 
-    // Follow A* waypoint path unless conversing with player
+    // 2. Local steering, obstacle avoidance & staged stuck recovery
+    const yieldForRace = liveRaceRuntime.active && isPointNearRingRoad(p.x, p.z, 2.2);
+    let desiredSpeed = 0;
     let isMoving = false;
-    if (!isTalking && pathRef.current.length > 0) {
+
+    if (!isTalking && !yieldForRace && pathRef.current.length > 0) {
       const nextId = pathRef.current[0];
       const nextWp = CAMPUS_WAYPOINTS[nextId];
       if (nextWp) {
-        const dx = nextWp.x - p.x;
-        const dz = nextWp.z - p.z;
-        const dist = Math.hypot(dx, dz);
+        const dist = Math.hypot(nextWp.x - p.x, nextWp.z - p.z);
 
-        if (dist < 0.65) {
+        if (dist < 0.72) {
           curWpIdRef.current = nextId;
           pathRef.current.shift();
           stuckTimerRef.current = 0;
           lastDistRef.current = Infinity;
         } else {
-          isMoving = true;
-          stateRef.current = 'WALKING';
-          const step = Math.min(dist, config.walkSpeed * dt);
-          p.x += (dx / dist) * step;
-          p.z += (dz / dist) * step;
+          // Build spatially filtered obstacle list (only within local radius)
+          const obs = obstaclesScratchRef.current;
+          obs.length = 0;
+          if (isVisible) {
+            if (distToPlayer < 4.5) {
+              obs.push({
+                x: livePlayerTransform.x,
+                z: livePlayerTransform.z,
+                radius: 0.75,
+                kind: 'player',
+              });
+            }
+            for (const key in liveNpcPositions) {
+              if (key === config.id) continue;
+              const other = liveNpcPositions[key];
+              const dSq = (other.x - p.x) * (other.x - p.x) + (other.z - p.z) * (other.z - p.z);
+              if (dSq < 12.0) {
+                obs.push({ x: other.x, z: other.z, radius: 0.55, kind: 'npc' });
+              }
+            }
+            for (const vid in liveVehiclePositions) {
+              const v = liveVehiclePositions[vid];
+              const dSq = (v.x - p.x) * (v.x - p.x) + (v.z - p.z) * (v.z - p.z);
+              if (dSq < 45.0) {
+                const isMovingVeh =
+                  liveVehicleTransform.active &&
+                  liveVehicleTransform.id === vid &&
+                  Math.abs(liveVehicleTransform.speedMs) > 1.2;
+                obs.push({
+                  x: v.x,
+                  z: v.z,
+                  radius: isMovingVeh ? 2.1 : 1.5,
+                  kind: isMovingVeh ? 'vehicle_moving' : 'vehicle_parked',
+                });
+              }
+            }
+          }
 
-          const desiredYaw = Math.atan2(dx, dz);
-          let diff = desiredYaw - yawRef.current;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          yawRef.current += diff * Math.min(1, 8 * dt);
+          const steer = computeNpcSteering({
+            x: p.x,
+            z: p.z,
+            goalX: nextWp.x,
+            goalZ: nextWp.z,
+            baseSpeed: config.walkSpeed * speedVariation.current,
+            obstacles: obs,
+            out: steerScratchRef.current,
+          });
 
-          // Simple stuck-state recovery
-          if (Math.abs(dist - lastDistRef.current) < 0.005) {
+          if (!steer.shouldWait) {
+            desiredSpeed = steer.targetSpeed;
+            // Smooth acceleration and deceleration
+            const accelRate = desiredSpeed > currentSpeedRef.current ? 4.5 : 6.0;
+            currentSpeedRef.current = THREE.MathUtils.lerp(
+              currentSpeedRef.current,
+              desiredSpeed,
+              1 - Math.exp(-accelRate * dt)
+            );
+            const step = Math.min(dist, currentSpeedRef.current * dt);
+            p.x += steer.dirX * step;
+            p.z += steer.dirZ * step;
+
+            const desiredYaw = Math.atan2(steer.dirX, steer.dirZ);
+            let diff = desiredYaw - yawRef.current;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            yawRef.current += diff * Math.min(1, 7.5 * dt);
+
+            isMoving = currentSpeedRef.current > 0.15;
+            stateRef.current = isMoving ? 'WALKING' : 'IDLE';
+          } else {
+            currentSpeedRef.current = THREE.MathUtils.lerp(
+              currentSpeedRef.current,
+              0,
+              1 - Math.exp(-8 * dt)
+            );
+            stateRef.current = 'IDLE';
+          }
+
+          // Deterministic 5-stage stuck recovery (replaces abrupt instant teleport)
+          if (!steer.shouldWait && Math.abs(dist - lastDistRef.current) < 0.008) {
             stuckTimerRef.current += dt;
-            if (stuckTimerRef.current > 3.0) {
+            const stage = resolveStuckRecoveryStage(stuckTimerRef.current);
+            if (stage === 'steering_correction') {
+              p.x += -steer.dirZ * 0.45 * dt;
+              p.z += steer.dirX * 0.45 * dt;
+            } else if (stage === 'rerouting') {
+              const rerouted = findPathAStar(curWpIdRef.current, targetWpIdRef.current);
+              if (rerouted.length > 1) pathRef.current = rerouted.slice(1);
+            } else if (stage === 'alternative_waypoint') {
+              const curWp = CAMPUS_WAYPOINTS[curWpIdRef.current];
+              const alt = curWp?.neighbors.find((n) => n !== nextId);
+              if (alt) {
+                const altPath = findPathAStar(alt, targetWpIdRef.current);
+                pathRef.current = altPath.length > 0 ? [alt, ...altPath] : [alt];
+              }
+            } else if (stage === 'safe_recovery') {
+              // Last-resort snap (prefer skipping only when deadlock persists >= 4s)
               p.x = nextWp.x;
               p.z = nextWp.z;
               curWpIdRef.current = nextId;
@@ -143,13 +284,34 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
       } else {
         pathRef.current.shift();
       }
-    } else if (isTalking) {
-      // Face the player naturally during dialogue
+    } else {
+      // Smooth deceleration when arriving, talking, or yielding for a race
+      currentSpeedRef.current = THREE.MathUtils.lerp(
+        currentSpeedRef.current,
+        0,
+        1 - Math.exp(-7 * dt)
+      );
+    }
+
+    // Contextual social greeting when idle & player approaches (< 3.6m)
+    const isSitting = stateRef.current === 'SITTING';
+    const isGreeting = shouldNpcGreetPlayer({
+      npcX: p.x,
+      npcZ: p.z,
+      playerX: livePlayerTransform.x,
+      playerZ: livePlayerTransform.z,
+      isMoving,
+      isSitting,
+      isTalking,
+      yieldForRace,
+    });
+
+    if (isTalking || isGreeting) {
       const desiredYaw = Math.atan2(livePlayerTransform.x - p.x, livePlayerTransform.z - p.z);
       let diff = desiredYaw - yawRef.current;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      yawRef.current += diff * Math.min(1, 10 * dt);
+      yawRef.current += diff * Math.min(1, 6.5 * dt);
     }
 
     if (rootRef.current) {
@@ -172,47 +334,34 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
 
     if (!isVisible) return;
 
-    // Reduced limb-animation update frequency at mid-range (36m..72m)
-    animTimerRef.current += dt;
+    // 3. Shared characterAnimator pipeline with distance-based animation LOD
+    animTimerRef.current += rawDt;
     if (isMidRange && animTimerRef.current < 0.1) return;
-    const animDt = isMidRange ? animTimerRef.current : dt;
+    const animDt = isMidRange ? animTimerRef.current : rawDt;
     animTimerRef.current = 0;
 
     idleTimeRef.current += animDt;
-    let lLeg = 0;
-    let rLeg = 0;
-    let lArm = 0;
-    let rArm = 0;
-    let bodyY = 0;
-
+    const tgt = targetPoseRef.current;
     if (isMoving) {
-      walkCycleRef.current += animDt * config.walkSpeed * 2.4;
-      const s = Math.sin(walkCycleRef.current) * 0.48;
-      lLeg = s;
-      rLeg = -s;
-      lArm = -s * 0.8;
-      rArm = s * 0.8;
-      bodyY = Math.abs(Math.cos(walkCycleRef.current)) * 0.03;
-    } else if (isTalking) {
-      rArm = -0.55 + Math.sin(idleTimeRef.current * 5.2) * 0.16;
-      lArm = -0.15;
-      bodyY = Math.sin(idleTimeRef.current * 2.4) * 0.012;
-    } else if (stateRef.current === 'SITTING') {
-      lLeg = -1.2;
-      rLeg = -1.2;
-      lArm = -0.35;
-      rArm = -0.35;
-      bodyY = -0.22;
+      walkCycleRef.current += animDt * computeStrideCadence('walk', currentSpeedRef.current);
+      computeCharacterPose('walk', walkCycleRef.current, tgt);
+    } else if (isSitting) {
+      computeCharacterPose('sit', idleTimeRef.current, tgt);
     } else {
-      bodyY = Math.sin(idleTimeRef.current * 2.0) * 0.012;
+      computeCharacterPose('idle', idleTimeRef.current, tgt);
+      if (isTalking) {
+        tgt.rightArmX = -0.55 + Math.sin(idleTimeRef.current * 5.2) * 0.16;
+        tgt.leftArmX = -0.15;
+      } else if (isGreeting) {
+        // Subtle courteous wave toward approaching player
+        tgt.rightArmX = -1.1;
+        tgt.rightArmZ = -0.35 + Math.sin(idleTimeRef.current * 7.0) * 0.18;
+      }
     }
 
-    const lerp = 1 - Math.exp(-12 * dt);
-    if (leftLegRef.current) leftLegRef.current.rotation.x = THREE.MathUtils.lerp(leftLegRef.current.rotation.x, lLeg, lerp);
-    if (rightLegRef.current) rightLegRef.current.rotation.x = THREE.MathUtils.lerp(rightLegRef.current.rotation.x, rLeg, lerp);
-    if (leftArmRef.current) leftArmRef.current.rotation.x = THREE.MathUtils.lerp(leftArmRef.current.rotation.x, lArm, lerp);
-    if (rightArmRef.current) rightArmRef.current.rotation.x = THREE.MathUtils.lerp(rightArmRef.current.rotation.x, rArm, lerp);
-    if (bodyRef.current) bodyRef.current.position.y = THREE.MathUtils.lerp(bodyRef.current.position.y, bodyY, lerp);
+    const lerpAlpha = 1 - Math.exp(-12 * animDt);
+    lerpCharacterPose(currentPoseRef.current, tgt, lerpAlpha);
+    applyPoseToJoints(joints, currentPoseRef.current);
   });
 
   return (

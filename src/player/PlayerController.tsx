@@ -4,6 +4,7 @@ import { CapsuleCollider, RapierRigidBody, RigidBody, useRapier } from '@react-t
 import * as THREE from 'three';
 import { inputManager } from '../input/inputManager';
 import { audioManager } from '../audio/audioManager';
+import { resolveFootstepSurface } from '../audio/spatialAudio';
 import {
   livePlayerTransform,
   liveVehicleTransform,
@@ -13,7 +14,8 @@ import {
 import { resolveCampusZone } from '../world/campusLayout';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { useCharacterStore } from '../character/characterStore';
-import { ModelWithFallback } from '../assets/ModelWithFallback';
+import { getCampusAsset } from '../assets/campusAssetRegistry';
+import { AvatarGltfView } from '../character/AvatarGltfView';
 import {
   applyPoseToJoints,
   CharacterJointRefs,
@@ -21,8 +23,10 @@ import {
 } from '../character/StylizedCharacterMesh';
 import {
   computeCharacterPose,
+  computeStrideCadence,
   createNeutralPose,
   lerpCharacterPose,
+  selectLocomotionState,
 } from '../character/characterAnimator';
 import { CharacterAnimationState } from '../character/characterTypes';
 
@@ -54,6 +58,9 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   const appearance = useCharacterStore((s) => s.appearance);
   const currentPose = useRef(createNeutralPose());
   const targetPose = useRef(createNeutralPose());
+  const lastAnimStateRef = useRef<CharacterAnimationState>('idle');
+  const animStateRef = useRef<CharacterAnimationState>('idle');
+  const animSpeedScaleRef = useRef(1.0);
   const joints: CharacterJointRefs = {
     bodyRig: bodyRigRef,
     leftLeg: leftLegRef,
@@ -79,6 +86,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   const setStamina = useGameStore((s) => s.setStamina);
 
   const wasSitting = useRef(false);
+  const wasDriving = useRef(false);
   const lastReturnPos = useRef<[number, number, number] | null>(null);
   const devRepositionRef = useRef<{ pos: [number, number, number] | null } | null>(null);
 
@@ -116,6 +124,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   // Handle manual or out-of-bounds respawn
   useEffect(() => {
     if (!rigidBodyRef.current) return;
+    rigidBodyRef.current.setEnabled(playerMode !== 'DRIVING');
     rigidBodyRef.current.setTranslation(
       { x: SPAWN_POINT[0], y: SPAWN_POINT[1], z: SPAWN_POINT[2] },
       true
@@ -155,9 +164,24 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     }
   }, [sittingState, setStamina]);
 
+  // Disable player rigid body & collider while driving; re-enable on dismount
+  useEffect(() => {
+    const rb = rigidBodyRef.current;
+    if (!rb) return;
+    if (playerMode === 'DRIVING' && !wasDriving.current) {
+      wasDriving.current = true;
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
+      rb.setEnabled(false);
+    } else if (playerMode !== 'DRIVING' && wasDriving.current) {
+      wasDriving.current = false;
+      rb.setEnabled(true);
+    }
+  }, [playerMode]);
+
   // Place player safely at validated dismount position after exiting vehicle
   useEffect(() => {
     if (!pendingExitPos || !rigidBodyRef.current) return;
+    rigidBodyRef.current.setEnabled(true);
     rigidBodyRef.current.setTranslation(
       { x: pendingExitPos[0], y: pendingExitPos[1], z: pendingExitPos[2] },
       true
@@ -204,13 +228,9 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       meshGroupRef.current.visible = true;
     }
 
-    // While driving, hide on-foot player physics & mirror vehicle position for minimap/zones
+    // While driving, player rigid body is disabled via setEnabled(false);
+    // mirror vehicle position for minimap, zones, and camera target.
     if (playerMode === 'DRIVING') {
-      rb.setTranslation(
-        { x: liveVehicleTransform.x, y: -30, z: liveVehicleTransform.z },
-        true
-      );
-      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
       livePlayerTransform.x = liveVehicleTransform.x;
       livePlayerTransform.y = liveVehicleTransform.y;
       livePlayerTransform.z = liveVehicleTransform.z;
@@ -358,24 +378,37 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       meshGroupRef.current.rotation.y = characterYaw.current;
     }
 
-    let animState: CharacterAnimationState = 'idle';
+    const animState = selectLocomotionState({
+      horizSpeed,
+      isGrounded,
+      landingTimer: landingTimer.current,
+      isSprinting,
+      currentState: lastAnimStateRef.current,
+    });
+    lastAnimStateRef.current = animState;
+    animStateRef.current = animState;
     let cycleParam = idleTime.current;
 
-    if (!isGrounded) {
-      animState = 'jump';
-    } else if (landingTimer.current > 0 && horizSpeed < 1.2) {
-      animState = 'land';
-    } else if (horizSpeed > 0.6) {
-      const strideFreq = isSprinting ? 1.55 : 1.35;
-      walkCycle.current += dt * horizSpeed * strideFreq;
+    if (animState === 'walk' || animState === 'run' || animState === 'sprint') {
+      const cadence = computeStrideCadence(animState, horizSpeed);
+      walkCycle.current += dt * cadence;
       const cycleSin = Math.sin(walkCycle.current);
-      animState = isSprinting ? 'sprint' : horizSpeed > 8.5 ? 'run' : 'walk';
       cycleParam = walkCycle.current;
+      animSpeedScaleRef.current = Math.max(0.6, Math.min(1.6, cadence / 8.5));
 
       if ((prevCycleSin.current <= 0 && cycleSin > 0) || (prevCycleSin.current >= 0 && cycleSin < 0)) {
-        audioManager.playFootstep(isSprinting);
+        const gs = useGameStore.getState();
+        const footSurf = resolveFootstepSurface({
+          x: pos.x,
+          z: pos.z,
+          isIndoor: gs.currentInterior.buildingId !== null,
+          isWet: gs.weatherMode === 'rain',
+        });
+        audioManager.playFootstep(isSprinting, footSurf);
       }
       prevCycleSin.current = cycleSin;
+    } else {
+      animSpeedScaleRef.current = 1.0;
     }
 
     computeCharacterPose(animState, cycleParam, targetPose.current);
@@ -425,6 +458,9 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     }
   });
 
+  const playerAvatarAsset = getCampusAsset('character.player.default');
+  const proceduralFallback = <StylizedCharacterMesh appearance={appearance} joints={joints} />;
+
   return (
     <RigidBody
       ref={rigidBodyRef}
@@ -437,10 +473,16 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       <CapsuleCollider args={[0.48, 0.34]} />
 
       <group ref={meshGroupRef} position={[0, -0.82, 0]} visible={playerMode !== 'DRIVING'}>
-        <ModelWithFallback
-          assetId="character.player.default"
-          fallback={<StylizedCharacterMesh appearance={appearance} joints={joints} />}
-        />
+        {playerAvatarAsset?.modelUrl ? (
+          <AvatarGltfView
+            url={playerAvatarAsset.modelUrl}
+            poseRef={currentPose}
+            scale={playerAvatarAsset.transform.scale?.[0] ?? 0.94}
+            fallback={proceduralFallback}
+          />
+        ) : (
+          proceduralFallback
+        )}
       </group>
     </RigidBody>
   );

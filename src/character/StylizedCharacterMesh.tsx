@@ -1,28 +1,37 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import { CharacterAppearance, CharacterPose } from './characterTypes';
+import { assetManager } from '../assets/assetManager';
 
-// Shared module-level geometries reused across Player, Riders, and all NPCs
+// Smooth anatomical geometries reused across NPCs (zero square block limbs!)
+const createContouredTorso = (topW: number, waistW: number, depth: number, h: number) => {
+  const g = new THREE.CylinderGeometry(topW, waistW, h, 14);
+  g.scale(1, 1, depth / topW);
+  return g;
+};
+
 const GEO = {
-  head: new THREE.SphereGeometry(0.165, 14, 14),
-  hairCap: new THREE.SphereGeometry(0.174, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-  hairBun: new THREE.SphereGeometry(0.085, 10, 10),
-  hairPonytail: new THREE.CylinderGeometry(0.045, 0.025, 0.28, 8),
-  hairPartedSide: new THREE.BoxGeometry(0.32, 0.1, 0.16),
-  torsoMale: new THREE.BoxGeometry(0.42, 0.52, 0.23),
-  torsoFemale: new THREE.BoxGeometry(0.36, 0.5, 0.2),
-  collar: new THREE.BoxGeometry(0.24, 0.06, 0.2),
-  upperArm: new THREE.BoxGeometry(0.115, 0.26, 0.115),
-  foreArm: new THREE.BoxGeometry(0.1, 0.24, 0.1),
-  upperLeg: new THREE.BoxGeometry(0.155, 0.36, 0.155),
-  lowerLeg: new THREE.BoxGeometry(0.135, 0.34, 0.135),
-  shoe: new THREE.BoxGeometry(0.15, 0.09, 0.24),
-  packClassic: new THREE.BoxGeometry(0.32, 0.4, 0.14),
-  packSport: new THREE.BoxGeometry(0.26, 0.36, 0.11),
-  securityCap: new THREE.CylinderGeometry(0.175, 0.175, 0.08, 12),
-  capVisor: new THREE.BoxGeometry(0.22, 0.03, 0.14),
-  apron: new THREE.BoxGeometry(0.36, 0.42, 0.03),
-  racketShaft: new THREE.CylinderGeometry(0.018, 0.018, 0.58, 6),
+  head: new THREE.SphereGeometry(0.145, 16, 14),
+  neck: new THREE.CylinderGeometry(0.052, 0.06, 0.1, 10),
+  hairCap: new THREE.SphereGeometry(0.154, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+  hairBun: new THREE.SphereGeometry(0.075, 10, 10),
+  hairPonytail: new THREE.CylinderGeometry(0.04, 0.022, 0.26, 8),
+  hairPartedSide: new THREE.SphereGeometry(0.15, 12, 8, 0, Math.PI, 0, Math.PI * 0.45),
+  torsoMale: createContouredTorso(0.21, 0.165, 0.12, 0.52),
+  torsoFemale: createContouredTorso(0.175, 0.145, 0.105, 0.49),
+  collar: new THREE.TorusGeometry(0.082, 0.018, 6, 12),
+  upperArm: new THREE.CapsuleGeometry(0.052, 0.16, 6, 10),
+  foreArm: new THREE.CapsuleGeometry(0.044, 0.15, 6, 10),
+  hand: new THREE.SphereGeometry(0.042, 8, 8),
+  upperLeg: new THREE.CapsuleGeometry(0.072, 0.22, 6, 10),
+  lowerLeg: new THREE.CapsuleGeometry(0.058, 0.22, 6, 10),
+  shoe: new THREE.CapsuleGeometry(0.056, 0.11, 6, 10),
+  packClassic: new THREE.CapsuleGeometry(0.14, 0.18, 6, 10),
+  packSport: new THREE.CapsuleGeometry(0.12, 0.16, 6, 10),
+  securityCap: new THREE.CylinderGeometry(0.155, 0.158, 0.075, 14),
+  capVisor: new THREE.CylinderGeometry(0.14, 0.14, 0.02, 12, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
+  apron: new THREE.CylinderGeometry(0.17, 0.185, 0.44, 12, 1, true, -Math.PI * 0.45, Math.PI * 0.9),
+  racketShaft: new THREE.CylinderGeometry(0.016, 0.016, 0.58, 6),
   racketHead: new THREE.TorusGeometry(0.15, 0.018, 6, 14),
 };
 
@@ -83,12 +92,22 @@ export const StylizedCharacterMesh: React.FC<StylizedCharacterMeshProps> = ({
   const armOffsetX = isFemale ? 0.24 : 0.27;
   const legOffsetX = isFemale ? 0.095 : 0.11;
   const bottomRoughness = appearance.bottomStyle === 'jeans' ? 0.92 : 0.78;
+  const shadowTex = useMemo(() => assetManager.getContactShadowTexture(), []);
 
   return (
     <group ref={joints?.bodyRig}>
-      {/* Head */}
-      <mesh position={[0, 1.54, 0]} geometry={GEO.head} castShadow={castShadow}>
-        <meshStandardMaterial color={appearance.skinColor} roughness={0.75} />
+      {/* Ground contact AO */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0]}>
+        <planeGeometry args={[0.72, 0.72]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.62} depthWrite={false} />
+      </mesh>
+
+      {/* Head & Neck */}
+      <mesh position={[0, 1.42, 0]} geometry={GEO.neck} castShadow={castShadow}>
+        <meshStandardMaterial color={appearance.skinColor} roughness={0.72} />
+      </mesh>
+      <mesh position={[0, 1.56, 0.01]} scale={[0.92, 1.06, 0.98]} geometry={GEO.head} castShadow={castShadow}>
+        <meshStandardMaterial color={appearance.skinColor} roughness={0.72} />
       </mesh>
 
       {/* Hairstyles */}
@@ -162,20 +181,26 @@ export const StylizedCharacterMesh: React.FC<StylizedCharacterMeshProps> = ({
       {/* Left Arm */}
       <group ref={joints?.leftArm} position={[-armOffsetX, 1.32, 0]}>
         <mesh position={[0, -0.12, 0]} geometry={GEO.upperArm}>
-          <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
+          <meshStandardMaterial color={appearance.topColor} roughness={0.82} />
         </mesh>
-        <mesh position={[0, -0.35, 0]} geometry={GEO.foreArm}>
+        <mesh position={[0, -0.34, 0]} geometry={GEO.foreArm}>
           <meshStandardMaterial color={sleeveColor} roughness={0.78} />
+        </mesh>
+        <mesh position={[0, -0.47, 0]} geometry={GEO.hand}>
+          <meshStandardMaterial color={appearance.skinColor} roughness={0.72} />
         </mesh>
       </group>
 
       {/* Right Arm (+ optional Badminton Racket) */}
       <group ref={joints?.rightArm} position={[armOffsetX, 1.32, 0]}>
         <mesh position={[0, -0.12, 0]} geometry={GEO.upperArm}>
-          <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
+          <meshStandardMaterial color={appearance.topColor} roughness={0.82} />
         </mesh>
-        <mesh position={[0, -0.35, 0]} geometry={GEO.foreArm}>
+        <mesh position={[0, -0.34, 0]} geometry={GEO.foreArm}>
           <meshStandardMaterial color={sleeveColor} roughness={0.78} />
+        </mesh>
+        <mesh position={[0, -0.47, 0]} geometry={GEO.hand}>
+          <meshStandardMaterial color={appearance.skinColor} roughness={0.72} />
         </mesh>
         {showRacket && (
           <group position={[0, -0.45, 0.22]} rotation={[1.25, 0, 0]}>
@@ -198,7 +223,7 @@ export const StylizedCharacterMesh: React.FC<StylizedCharacterMeshProps> = ({
           <mesh position={[0, -0.17, 0]} geometry={GEO.lowerLeg}>
             <meshStandardMaterial color={appearance.bottomColor} roughness={bottomRoughness} />
           </mesh>
-          <mesh position={[0, -0.37, 0.04]} geometry={GEO.shoe}>
+          <mesh position={[0, -0.37, 0.04]} rotation={[Math.PI / 2, 0, 0]} geometry={GEO.shoe}>
             <meshStandardMaterial color={appearance.shoeColor} roughness={0.75} />
           </mesh>
         </group>
@@ -213,7 +238,7 @@ export const StylizedCharacterMesh: React.FC<StylizedCharacterMeshProps> = ({
           <mesh position={[0, -0.17, 0]} geometry={GEO.lowerLeg}>
             <meshStandardMaterial color={appearance.bottomColor} roughness={bottomRoughness} />
           </mesh>
-          <mesh position={[0, -0.37, 0.04]} geometry={GEO.shoe}>
+          <mesh position={[0, -0.37, 0.04]} rotation={[Math.PI / 2, 0, 0]} geometry={GEO.shoe}>
             <meshStandardMaterial color={appearance.shoeColor} roughness={0.75} />
           </mesh>
         </group>

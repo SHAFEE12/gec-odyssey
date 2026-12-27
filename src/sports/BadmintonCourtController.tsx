@@ -53,6 +53,7 @@ export const BadmintonCourtController: React.FC = () => {
   const pointPauseTimer = useRef(0);
   const aiServeTimer = useRef(0);
   const aiReactTimer = useRef(0);
+  const desiredCamPosRef = useRef(new THREE.Vector3());
   const isMatchActive = matchState !== 'AVAILABLE' && matchState !== 'CANCELLED';
 
   // Reset positions on new match / serve
@@ -94,7 +95,7 @@ export const BadmintonCourtController: React.FC = () => {
       shuttle.current.vy = vel.vy;
       shuttle.current.vz = vel.vz;
       shuttle.current.lastHitter = 'player';
-      audioManager.playInteract();
+      audioManager.playBadmintonHit(isSmash);
     };
 
     const handleKey = (e: KeyboardEvent) => {
@@ -113,7 +114,7 @@ export const BadmintonCourtController: React.FC = () => {
         shuttle.current.vy = vel.vy;
         shuttle.current.vz = vel.vz;
         shuttle.current.lastHitter = 'player';
-        audioManager.playJump();
+        audioManager.playBadmintonServe();
         beginRally();
       }
     };
@@ -141,12 +142,12 @@ export const BadmintonCourtController: React.FC = () => {
     const diffCfg = BADMINTON_DIFFICULTIES[difficulty];
 
     // Smooth broadcast badminton camera keeping both players, net, and shuttle visible
-    const desiredCamPos = new THREE.Vector3(
+    desiredCamPosRef.current.set(
       COURT.centerX + (playerPos.current.x - COURT.centerX) * 0.35,
       4.6,
       COURT.centerZ + 11.4
     );
-    camera.position.lerp(desiredCamPos, 1 - Math.exp(-6 * dt));
+    camera.position.lerp(desiredCamPosRef.current, 1 - Math.exp(-6 * dt));
     camera.lookAt(COURT.centerX, 1.1, COURT.centerZ + 0.3);
 
     // Player court movement (clamped to player's court half)
@@ -193,7 +194,7 @@ export const BadmintonCourtController: React.FC = () => {
           shuttle.current.vy = vel.vy;
           shuttle.current.vz = vel.vz;
           shuttle.current.lastHitter = 'opponent';
-          audioManager.playJump();
+          audioManager.playBadmintonServe();
           beginRally();
         }
       }
@@ -228,8 +229,13 @@ export const BadmintonCourtController: React.FC = () => {
       // Advance shuttle physics
       const res = stepShuttlePhysics(shuttle.current, dt);
       if (res.pointWinner) {
-        audioManager.playLand();
         scorePoint(res.pointWinner, res.reason);
+        const bmAfter = useBadmintonStore.getState();
+        if (bmAfter.matchState === 'COMPLETED' && bmAfter.winner) {
+          audioManager.playBadmintonMatchEnd(bmAfter.winner === 'player');
+        } else {
+          audioManager.playBadmintonPoint(res.pointWinner === 'player');
+        }
         pointPauseTimer.current = 0;
       } else if (
         shuttle.current.lastHitter === 'player' &&
@@ -260,7 +266,7 @@ export const BadmintonCourtController: React.FC = () => {
             shuttle.current.vy = vel.vy;
             shuttle.current.vz = vel.vz;
             shuttle.current.lastHitter = 'opponent';
-            audioManager.playInteract();
+            audioManager.playBadmintonHit(false);
           }
         }
       }

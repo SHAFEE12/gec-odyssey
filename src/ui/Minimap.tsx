@@ -11,12 +11,10 @@ import {
   INTERIOR_PORTALS_2D,
   INTERIOR_ROOMS_2D,
 } from '../interiors/interiorLayouts';
-import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
-import { liveNpcPositions } from '../npc/npcState';
 import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
 import { useProgressionStore } from '../missions/progressionStore';
 
-const SIZE = 164;
+const SIZE = 162;
 const HALF = SIZE / 2;
 
 export const Minimap: React.FC = () => {
@@ -30,23 +28,28 @@ export const Minimap: React.FC = () => {
     let lastZ = Number.NaN;
     let lastYaw = Number.NaN;
     let lastFloor = -1;
+    let lastDestKey = '';
 
     const draw = (now: number) => {
-      if (now - lastDrawTime >= 32) {
+      if (now - lastDrawTime >= 36) {
         const px = livePlayerTransform.x;
         const pz = livePlayerTransform.z;
         const pyaw = livePlayerTransform.yaw;
-        const interior = useGameStore.getState().currentInterior;
+        const state = useGameStore.getState();
+        const interior = state.currentInterior;
+        const dest = state.mapDestination;
+        const destKey = dest ? `${dest.x},${dest.z}` : '';
         const activeFloor = interior.buildingId ? interior.floor : -1;
         const vehicleCount = Object.keys(liveVehiclePositions).length;
-        const timeRefresh = now - lastDrawTime >= 250; // keep moving NPCs/vehicles fresh even while player stands still
+        const timeRefresh = now - lastDrawTime >= 350;
 
         if (
           timeRefresh ||
-          Math.abs(px - lastX) > 0.02 ||
-          Math.abs(pz - lastZ) > 0.02 ||
-          Math.abs(pyaw - lastYaw) > 0.005 ||
+          Math.abs(px - lastX) > 0.03 ||
+          Math.abs(pz - lastZ) > 0.03 ||
+          Math.abs(pyaw - lastYaw) > 0.008 ||
           activeFloor !== lastFloor ||
+          destKey !== lastDestKey ||
           vehicleCount === 0
         ) {
           lastDrawTime = now;
@@ -54,13 +57,15 @@ export const Minimap: React.FC = () => {
           lastZ = pz;
           lastYaw = pyaw;
           lastFloor = activeFloor;
+          lastDestKey = destKey;
+
           const t0 = performance.now();
           const canvas = canvasRef.current;
           if (canvas) {
             const ctx = canvas.getContext('2d');
             if (ctx) {
               const isIndoor = interior.buildingId !== null;
-              const SCALE = isIndoor ? 3.2 : 1.18; // zoom in automatically indoors!
+              const SCALE = isIndoor ? 3.2 : 1.16;
 
               ctx.clearRect(0, 0, SIZE, SIZE);
 
@@ -69,177 +74,173 @@ export const Minimap: React.FC = () => {
               ctx.arc(HALF, HALF, HALF - 2, 0, Math.PI * 2);
               ctx.clip();
 
-              ctx.fillStyle = isIndoor ? '#151921' : '#1b2b1e';
+              // Restrained obsidian-graphite terrain
+              ctx.fillStyle = isIndoor ? '#121513' : '#101211';
               ctx.fillRect(0, 0, SIZE, SIZE);
 
               ctx.save();
               ctx.translate(HALF, HALF);
 
-              // Roads
-              ctx.fillStyle = '#4b525c';
+              // Streets & paths (clean restrained graphite + slate edge)
               for (const road of CAMPUS_ROADS_2D) {
                 const rx = (road.x - px - road.w / 2) * SCALE;
                 const rz = (road.z - pz - road.d / 2) * SCALE;
+                ctx.fillStyle = '#242724';
                 ctx.fillRect(rx, rz, road.w * SCALE, road.d * SCALE);
+                ctx.strokeStyle = 'rgba(115, 121, 112, 0.35)';
+                ctx.lineWidth = 0.7;
+                ctx.strokeRect(rx, rz, road.w * SCALE, road.d * SCALE);
               }
 
-              // Pond
-              ctx.fillStyle = '#256b5e';
+              // Pond (quiet deep slate-teal)
+              const pondX = (CAMPUS_POND_2D.x - px) * SCALE;
+              const pondZ = (CAMPUS_POND_2D.z - pz) * SCALE;
+              const pondR = CAMPUS_POND_2D.radius * SCALE;
+              ctx.fillStyle = '#1b2b29';
               ctx.beginPath();
-              ctx.arc(
-                (CAMPUS_POND_2D.x - px) * SCALE,
-                (CAMPUS_POND_2D.z - pz) * SCALE,
-                CAMPUS_POND_2D.radius * SCALE,
-                0,
-                Math.PI * 2
-              );
+              ctx.arc(pondX, pondZ, pondR, 0, Math.PI * 2);
               ctx.fill();
+              ctx.strokeStyle = 'rgba(115, 121, 112, 0.45)';
+              ctx.lineWidth = 0.8;
+              ctx.stroke();
 
-              // Buildings
+              // Building footprints & courtyards
               for (const b of CAMPUS_BUILDINGS_2D) {
                 const bx = (b.x - px - b.w / 2) * SCALE;
                 const bz = (b.z - pz - b.d / 2) * SCALE;
-                if (b.kind === 'playground') ctx.fillStyle = '#475732';
-                else if (b.kind === 'courtyard') ctx.fillStyle = '#2f5e39';
-                else if (b.kind === 'hostel') ctx.fillStyle = '#9c5a46';
-                else if (b.kind === 'workshop') ctx.fillStyle = '#5f738a';
-                else ctx.fillStyle = isIndoor ? '#4b4741' : '#c8bfb0';
-                ctx.fillRect(bx, bz, b.w * SCALE, b.d * SCALE);
+                const bw = b.w * SCALE;
+                const bd = b.d * SCALE;
+                if (b.kind === 'playground' || b.kind === 'courtyard') {
+                  ctx.fillStyle = '#171c17';
+                  ctx.fillRect(bx, bz, bw, bd);
+                  ctx.strokeStyle = 'rgba(115, 121, 112, 0.25)';
+                  ctx.lineWidth = 0.6;
+                  ctx.strokeRect(bx, bz, bw, bd);
+                  continue;
+                }
+                ctx.fillStyle = isIndoor ? '#1b1e1b' : '#2a2e29';
+                ctx.fillRect(bx, bz, bw, bd);
+                ctx.strokeStyle = 'rgba(234, 231, 223, 0.2)';
+                ctx.lineWidth = 0.7;
+                ctx.strokeRect(bx, bz, bw, bd);
               }
 
-              // Interior Rooms overlay (synced to current floor!)
+              // Interior Rooms overlay (clean floor plan strokes)
               const targetFloor = isIndoor ? interior.floor : 0;
-              ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-              ctx.lineWidth = 1;
               for (const r of INTERIOR_ROOMS_2D) {
                 if (r.floor !== targetFloor) continue;
                 const rx = (r.x - px - r.w / 2) * SCALE;
                 const rz = (r.z - pz - r.d / 2) * SCALE;
-                if (r.kind === 'stair') ctx.fillStyle = 'rgba(245, 158, 11, 0.45)';
-                else if (r.kind === 'lab') ctx.fillStyle = 'rgba(59, 130, 246, 0.35)';
-                else if (r.kind === 'classroom') ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
-                else if (r.kind === 'reception') ctx.fillStyle = 'rgba(217, 107, 67, 0.35)';
-                else if (r.kind === 'corridor') ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-                else ctx.fillStyle = 'rgba(230, 224, 213, 0.28)';
-
+                ctx.fillStyle =
+                  r.kind === 'stair'
+                    ? 'rgba(172, 149, 112, 0.28)'
+                    : r.kind === 'corridor'
+                      ? 'rgba(234, 231, 223, 0.06)'
+                      : 'rgba(234, 231, 223, 0.14)';
                 ctx.fillRect(rx, rz, r.w * SCALE, r.d * SCALE);
                 if (isIndoor) {
+                  ctx.strokeStyle = 'rgba(234, 231, 223, 0.3)';
+                  ctx.lineWidth = 0.75;
                   ctx.strokeRect(rx, rz, r.w * SCALE, r.d * SCALE);
                 }
               }
 
-              // Portals (Entrances/Exits green, Stairs amber)
+              // Doors / Stairs when close or indoor
               for (const p of INTERIOR_PORTALS_2D) {
                 if (p.floor !== targetFloor) continue;
                 const lx = (p.x - px) * SCALE;
                 const lz = (p.z - pz) * SCALE;
-                if (Math.hypot(lx, lz) < HALF - 6) {
-                  ctx.fillStyle = p.kind === 'stair' ? '#f59e0b' : '#22c55e';
+                if (Math.hypot(lx, lz) < HALF - 8) {
+                  ctx.fillStyle = p.kind === 'stair' ? '#ac9570' : '#737970';
                   ctx.beginPath();
-                  ctx.arc(lx, lz, isIndoor ? 3.5 : 2.2, 0, Math.PI * 2);
+                  ctx.arc(lx, lz, isIndoor ? 2.8 : 1.7, 0, Math.PI * 2);
                   ctx.fill();
                 }
               }
 
-              // Outdoor Landmarks & Parked Motorcycles when outdoors
+              // Subtle landmark pins outdoors (restrained slate/champagne ticks)
               if (!isIndoor) {
                 for (const lm of CAMPUS_LANDMARKS) {
                   const lx = (lm.x - px) * SCALE;
                   const lz = (lm.z - pz) * SCALE;
-                  if (Math.hypot(lx, lz) < HALF - 8) {
-                    ctx.fillStyle = lm.color;
-                    ctx.beginPath();
-                    ctx.arc(lx, lz, 3.0, 0, Math.PI * 2);
-                    ctx.fill();
+                  if (Math.hypot(lx, lz) < HALF - 10) {
+                    ctx.fillStyle = 'rgba(234, 231, 223, 0.45)';
+                    ctx.fillRect(lx - 1.5, lz - 1.5, 3, 3);
                   }
                 }
-                // Parked vehicle markers (bordered circles: cyan=moto, lime=bicycle, amber=car)
-                for (const spec of PARKED_VEHICLES) {
-                  const vp = liveVehiclePositions[spec.instanceId] ?? {
-                    x: spec.spawnPos[0],
-                    z: spec.spawnPos[2],
-                  };
-                  const vx = (vp.x - px) * SCALE;
-                  const vz = (vp.z - pz) * SCALE;
-                  if (Math.hypot(vx, vz) < HALF - 8) {
-                    const kind = VEHICLE_CONFIGS[spec.configId]?.kind;
-                    ctx.fillStyle =
-                      kind === 'car' ? '#f59e0b' : kind === 'bicycle' ? '#84cc16' : '#38bdf8';
-                    ctx.strokeStyle = '#0e1318';
-                    ctx.lineWidth = 1.4;
-                    ctx.beginPath();
-                    ctx.arc(vx, vz, kind === 'car' ? 4.2 : 3.4, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.stroke();
-                  }
+              }
+
+              // Draw restrained champagne edge marker helper
+              const drawEdgeWaypoint = (wx: number, wz: number, fill: string, ring: boolean) => {
+                const mx = (wx - px) * SCALE;
+                const mz = (wz - pz) * SCALE;
+                const d = Math.hypot(mx, mz);
+                const clampedD = Math.min(d, HALF - 9);
+                const ang = Math.atan2(mz, mx);
+                const tx = Math.cos(ang) * clampedD;
+                const tz = Math.sin(ang) * clampedD;
+                if (ring) {
+                  ctx.strokeStyle = 'rgba(172, 149, 112, 0.45)';
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.arc(tx, tz, 6, 0, Math.PI * 2);
+                  ctx.stroke();
                 }
-                // Live NPC markers (soft pink/white dots)
-                for (const np of Object.values(liveNpcPositions)) {
-                  const nx = (np.x - px) * SCALE;
-                  const nz = (np.z - pz) * SCALE;
-                  if (Math.hypot(nx, nz) < HALF - 8) {
-                    ctx.fillStyle = '#f472b6';
-                    ctx.beginPath();
-                    ctx.arc(nx, nz, 2.4, 0, Math.PI * 2);
-                    ctx.fill();
-                  }
+                ctx.fillStyle = fill;
+                ctx.strokeStyle = '#101211';
+                ctx.lineWidth = 1.3;
+                ctx.beginPath();
+                ctx.arc(tx, tz, 3.6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+              };
+
+              // User-selected full-map destination pin
+              if (dest) {
+                drawEdgeWaypoint(dest.x, dest.z, '#eae7df', true);
+              }
+
+              // Active mission objective marker
+              const prog = useProgressionStore.getState();
+              const story = MISSIONS[0];
+              if (prog.missionStatuses[story.id] === 'ACTIVE') {
+                const done = prog.completedObjectives[story.id] ?? [];
+                const nextObj = story.objectives.find((o) => !done.includes(o.id));
+                if (nextObj?.marker) {
+                  drawEdgeWaypoint(nextObj.marker[0], nextObj.marker[1], '#ac9570', true);
                 }
-                // Active mission objective marker (golden star dot)
-                const prog = useProgressionStore.getState();
-                const story = MISSIONS[0];
-                if (prog.missionStatuses[story.id] === 'ACTIVE') {
-                  const done = prog.completedObjectives[story.id] ?? [];
-                  const nextObj = story.objectives.find((o) => !done.includes(o.id));
-                  if (nextObj?.marker) {
-                    const mx = (nextObj.marker[0] - px) * SCALE;
-                    const mz = (nextObj.marker[1] - pz) * SCALE;
-                    const d = Math.hypot(mx, mz);
-                    const clampedD = Math.min(d, HALF - 10);
-                    const ang = Math.atan2(mz, mx);
-                    ctx.fillStyle = '#facc15';
-                    ctx.strokeStyle = '#0e1318';
-                    ctx.lineWidth = 1.6;
-                    ctx.beginPath();
-                    ctx.arc(Math.cos(ang) * clampedD, Math.sin(ang) * clampedD, 4.6, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.stroke();
-                  }
-                }
-                // Active race checkpoint marker (bright green)
-                if (prog.activeRace) {
-                  const def = CAMPUS_RACES.find((r) => r.id === prog.activeRace?.raceId);
-                  const cp = def?.checkpoints[prog.activeRace.checkpointIndex];
-                  if (cp) {
-                    const cx = (cp.x - px) * SCALE;
-                    const cz = (cp.z - pz) * SCALE;
-                    const d = Math.hypot(cx, cz);
-                    const clampedD = Math.min(d, HALF - 10);
-                    const ang = Math.atan2(cz, cx);
-                    ctx.fillStyle = '#22c55e';
-                    ctx.strokeStyle = '#0e1318';
-                    ctx.lineWidth = 1.6;
-                    ctx.beginPath();
-                    ctx.arc(Math.cos(ang) * clampedD, Math.sin(ang) * clampedD, 5, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.stroke();
-                  }
+              }
+
+              // Active race checkpoint
+              if (prog.activeRace) {
+                const def = CAMPUS_RACES.find((r) => r.id === prog.activeRace?.raceId);
+                const cp = def?.checkpoints[prog.activeRace.checkpointIndex];
+                if (cp) {
+                  drawEdgeWaypoint(cp.x, cp.z, '#ac9570', true);
                 }
               }
 
               ctx.restore();
 
-              // Player directional arrow
+              // Player heading cone + clean directional chevron
               ctx.save();
               ctx.translate(HALF, HALF);
               ctx.rotate(-pyaw + Math.PI);
-              ctx.fillStyle = '#ffffff';
-              ctx.strokeStyle = '#0e1318';
-              ctx.lineWidth = 1.5;
+              ctx.fillStyle = 'rgba(234, 231, 223, 0.08)';
               ctx.beginPath();
-              ctx.moveTo(0, -8);
-              ctx.lineTo(5.5, 6);
-              ctx.lineTo(0, 3);
-              ctx.lineTo(-5.5, 6);
+              ctx.moveTo(0, 0);
+              ctx.arc(0, 0, 26, -Math.PI * 0.68, -Math.PI * 0.32);
+              ctx.closePath();
+              ctx.fill();
+
+              ctx.fillStyle = '#eae7df';
+              ctx.strokeStyle = '#101211';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.moveTo(0, -7);
+              ctx.lineTo(4.5, 5);
+              ctx.lineTo(0, 2.4);
+              ctx.lineTo(-4.5, 5);
               ctx.closePath();
               ctx.fill();
               ctx.stroke();
@@ -247,11 +248,11 @@ export const Minimap: React.FC = () => {
 
               ctx.restore();
 
-              // Outer radar ring
+              // Minimal outer hairline frame
               ctx.strokeStyle = isIndoor
-                ? 'rgba(245, 158, 11, 0.55)'
-                : 'rgba(255, 255, 255, 0.25)';
-              ctx.lineWidth = 2.5;
+                ? 'rgba(172, 149, 112, 0.45)'
+                : 'rgba(115, 121, 112, 0.42)';
+              ctx.lineWidth = 1.2;
               ctx.beginPath();
               ctx.arc(HALF, HALF, HALF - 2, 0, Math.PI * 2);
               ctx.stroke();
@@ -268,14 +269,13 @@ export const Minimap: React.FC = () => {
   }, []);
 
   const badgeText = currentInterior.buildingId
-    ? `${currentInterior.floor === 1 ? '1F' : 'GF'} • [M] MAP`
-    : '[M] MAP';
+    ? `${currentInterior.floor === 1 ? '1F' : 'GF'} · M`
+    : 'N';
 
   return (
-    <div className="minimap-wrap" title="Campus Radar ([M] Full Map)">
+    <div className="minimap-wrap" title="Campus Map [M]">
       <canvas ref={canvasRef} width={SIZE} height={SIZE} className="minimap-canvas" />
-      <span className="minimap-north">N</span>
-      <span className="minimap-tag">{badgeText}</span>
+      <span className="minimap-north">{badgeText}</span>
     </div>
   );
 };

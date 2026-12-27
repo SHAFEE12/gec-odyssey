@@ -10,8 +10,18 @@ export function createNeutralPose(): CharacterPose {
     rightKneeX: 0,
     leftArmX: 0,
     rightArmX: 0,
-    leftArmZ: 0.05,
-    rightArmZ: -0.05,
+    leftArmZ: 0.03,
+    rightArmZ: -0.03,
+    torsoYaw: 0,
+    torsoRoll: 0,
+    hipYaw: 0,
+    hipSwayX: 0,
+    leftFootX: 0,
+    rightFootX: 0,
+    leftElbowX: -0.16,
+    rightElbowX: -0.16,
+    headPitch: 0,
+    headYaw: 0,
   };
 }
 
@@ -32,50 +42,94 @@ export function computeCharacterPose(
   out.rightKneeX = 0;
   out.leftArmX = 0;
   out.rightArmX = 0;
-  out.leftArmZ = 0.05;
-  out.rightArmZ = -0.05;
+  out.leftArmZ = 0.03;
+  out.rightArmZ = -0.03;
+  out.torsoYaw = 0;
+  out.torsoRoll = 0;
+  out.hipYaw = 0;
+  out.hipSwayX = 0;
+  out.leftFootX = 0;
+  out.rightFootX = 0;
+  out.leftElbowX = -0.16;
+  out.rightElbowX = -0.16;
+  out.headPitch = 0;
+  out.headYaw = 0;
 
   switch (state) {
     case 'idle': {
-      out.bodyY = Math.sin(cycleTime * 2.4) * 0.014;
-      out.leftArmX = Math.sin(cycleTime * 1.6) * 0.03;
-      out.rightArmX = -Math.sin(cycleTime * 1.6) * 0.03;
+      out.bodyY = Math.sin(cycleTime * 2.1) * 0.008;
+      out.hipSwayX = Math.sin(cycleTime * 0.7) * 0.012;
+      out.torsoPitch = Math.sin(cycleTime * 2.1) * 0.012;
+      out.leftArmX = Math.sin(cycleTime * 1.4) * 0.02;
+      out.rightArmX = -Math.sin(cycleTime * 1.4) * 0.02;
+      out.leftElbowX = -0.16;
+      out.rightElbowX = -0.16;
+      out.headYaw = Math.sin(cycleTime * 0.55) * 0.045;
       break;
     }
     case 'walk': {
       const s = Math.sin(cycleTime);
-      out.leftLegX = s * 0.45;
-      out.rightLegX = -s * 0.45;
-      out.leftKneeX = Math.max(0, -s * 0.35);
-      out.rightKneeX = Math.max(0, s * 0.35);
-      out.leftArmX = -s * 0.38;
-      out.rightArmX = s * 0.38;
-      out.bodyY = Math.abs(Math.cos(cycleTime)) * 0.035;
-      out.torsoPitch = 0.05;
+      const c = Math.cos(cycleTime);
+      out.leftLegX = s * 0.52;
+      out.rightLegX = -s * 0.52;
+      // Anatomically accurate swing-phase knee bend + gentle stance shock absorption
+      out.leftKneeX = 0.06 + Math.max(0, -c) * 0.72 + Math.max(0, s) * 0.16;
+      out.rightKneeX = 0.06 + Math.max(0, c) * 0.72 + Math.max(0, -s) * 0.16;
+      out.leftFootX = s * 0.30 + Math.max(0, -c) * 0.12;
+      out.rightFootX = -s * 0.30 + Math.max(0, c) * 0.12;
+      // Opposite natural arm counter-swing + curved elbow flexion
+      out.leftArmX = -s * 0.44 - 0.03;
+      out.rightArmX = s * 0.44 - 0.03;
+      out.leftElbowX = -(0.22 + Math.max(0, -out.leftArmX) * 0.55);
+      out.rightElbowX = -(0.22 + Math.max(0, -out.rightArmX) * 0.55);
+      // Pelvic twist + shoulder counter-twist + subtle stance weight shift & bounce
+      out.hipYaw = s * 0.065;
+      out.torsoYaw = -s * 0.085;
+      out.hipSwayX = c * 0.015;
+      out.torsoRoll = -c * 0.02;
+      out.bodyY = Math.abs(c) * 0.026 - 0.01;
+      out.torsoPitch = 0.055;
+      out.headPitch = -0.035;
+      out.headYaw = -out.torsoYaw * 0.55;
       break;
     }
     case 'run':
     case 'sprint': {
       const isSprint = state === 'sprint';
-      const amp = isSprint ? 0.74 : 0.6;
+      const amp = isSprint ? 0.8 : 0.66;
       const s = Math.sin(cycleTime);
+      const c = Math.cos(cycleTime);
       out.leftLegX = s * amp;
       out.rightLegX = -s * amp;
-      out.leftKneeX = Math.max(0, -s * 0.62);
-      out.rightKneeX = Math.max(0, s * 0.62);
-      out.leftArmX = -s * amp * 0.88;
-      out.rightArmX = s * amp * 0.88;
-      out.bodyY = Math.abs(Math.cos(cycleTime)) * (isSprint ? 0.08 : 0.055);
+      out.leftKneeX = 0.1 + Math.max(0, -c) * (isSprint ? 1.15 : 0.92) + Math.max(0, s) * 0.28;
+      out.rightKneeX = 0.1 + Math.max(0, c) * (isSprint ? 1.15 : 0.92) + Math.max(0, -s) * 0.28;
+      out.leftFootX = s * 0.35 + Math.max(0, -c) * 0.18;
+      out.rightFootX = -s * 0.35 + Math.max(0, c) * 0.18;
+      out.leftArmX = -s * amp * 0.9 - 0.08;
+      out.rightArmX = s * amp * 0.9 - 0.08;
+      out.leftElbowX = -(0.85 + Math.max(0, -out.leftArmX) * 0.45);
+      out.rightElbowX = -(0.85 + Math.max(0, -out.rightArmX) * 0.45);
+      out.hipYaw = s * 0.095;
+      out.torsoYaw = -s * 0.13;
+      out.hipSwayX = c * 0.018;
+      out.torsoRoll = -c * 0.028;
+      out.bodyY = Math.abs(c) * (isSprint ? 0.068 : 0.048) - 0.018;
       out.torsoPitch = isSprint ? 0.22 : 0.14;
+      out.headPitch = -out.torsoPitch * 0.7;
+      out.headYaw = -out.torsoYaw * 0.65;
       break;
     }
     case 'jump': {
-      out.leftLegX = 0.36;
-      out.rightLegX = -0.24;
-      out.leftKneeX = 0.35;
-      out.rightKneeX = 0.2;
+      out.leftLegX = 0.34;
+      out.rightLegX = -0.32;
+      out.leftKneeX = 0.42;
+      out.rightKneeX = 0.48;
+      out.leftFootX = 0.25;
+      out.rightFootX = 0.18;
       out.leftArmX = -0.58;
       out.rightArmX = -0.45;
+      out.leftElbowX = -0.45;
+      out.rightElbowX = -0.45;
       out.leftArmZ = 0.18;
       out.rightArmZ = -0.18;
       out.torsoPitch = -0.06;
@@ -84,49 +138,65 @@ export function computeCharacterPose(
     case 'land': {
       out.bodyY = -0.11;
       out.torsoPitch = 0.14;
-      out.leftLegX = -0.22;
-      out.rightLegX = -0.22;
-      out.leftKneeX = 0.45;
-      out.rightKneeX = 0.45;
+      out.headPitch = -0.1;
+      out.leftLegX = -0.24;
+      out.rightLegX = -0.24;
+      out.leftKneeX = 0.52;
+      out.rightKneeX = 0.52;
       out.leftArmX = 0.2;
       out.rightArmX = 0.2;
+      out.leftElbowX = -0.35;
+      out.rightElbowX = -0.35;
       break;
     }
     case 'sit': {
       out.bodyY = -0.26;
       out.leftLegX = -1.3;
       out.rightLegX = -1.3;
-      out.leftKneeX = 1.2;
-      out.rightKneeX = 1.2;
+      out.leftKneeX = 1.25;
+      out.rightKneeX = 1.25;
       out.leftArmX = -0.35;
       out.rightArmX = -0.35;
+      out.leftElbowX = -0.38;
+      out.rightElbowX = -0.38;
       break;
     }
     case 'ride_moto': {
-      out.bodyY = -0.14;
-      out.torsoPitch = 0.26;
-      out.leftLegX = -0.55;
-      out.rightLegX = -0.55;
-      out.leftKneeX = 0.85;
-      out.rightKneeX = 0.85;
-      out.leftArmX = -0.85;
-      out.rightArmX = -0.85;
-      out.leftArmZ = 0.14;
-      out.rightArmZ = -0.14;
+      out.bodyY = -0.15;
+      out.torsoPitch = 0.34;
+      out.headPitch = -0.26;
+      out.leftLegX = -0.66;
+      out.rightLegX = -0.66;
+      out.leftKneeX = 1.12;
+      out.rightKneeX = 1.12;
+      out.leftFootX = 0.14;
+      out.rightFootX = 0.14;
+      out.leftArmX = -0.68;
+      out.rightArmX = -0.68;
+      out.leftElbowX = -0.44;
+      out.rightElbowX = -0.44;
+      out.leftArmZ = -0.09;
+      out.rightArmZ = 0.09;
       break;
     }
     case 'ride_bike': {
       const pedal = Math.sin(cycleTime);
-      out.bodyY = -0.12;
-      out.torsoPitch = 0.3;
-      out.leftLegX = -0.5 + pedal * 0.35;
-      out.rightLegX = -0.5 - pedal * 0.35;
-      out.leftKneeX = 0.7 - pedal * 0.3;
-      out.rightKneeX = 0.7 + pedal * 0.3;
-      out.leftArmX = -0.85;
-      out.rightArmX = -0.85;
-      out.leftArmZ = 0.12;
-      out.rightArmZ = -0.12;
+      const pedalCos = Math.cos(cycleTime);
+      out.bodyY = -0.10;
+      out.torsoPitch = 0.34;
+      out.headPitch = -0.26;
+      out.leftLegX = -0.64 + pedal * 0.38;
+      out.rightLegX = -0.64 - pedal * 0.38;
+      out.leftKneeX = 0.92 - pedal * 0.34;
+      out.rightKneeX = 0.92 + pedal * 0.34;
+      out.leftFootX = pedalCos * 0.2;
+      out.rightFootX = -pedalCos * 0.2;
+      out.leftArmX = -0.66;
+      out.rightArmX = -0.66;
+      out.leftElbowX = -0.36;
+      out.rightElbowX = -0.36;
+      out.leftArmZ = -0.03;
+      out.rightArmZ = 0.03;
       break;
     }
     case 'drive_car': {
@@ -137,6 +207,8 @@ export function computeCharacterPose(
       out.rightKneeX = 1.05;
       out.leftArmX = -0.85;
       out.rightArmX = -0.85;
+      out.leftElbowX = -0.3;
+      out.rightElbowX = -0.3;
       break;
     }
     case 'badminton_idle': {
@@ -144,8 +216,12 @@ export function computeCharacterPose(
       out.torsoPitch = 0.08;
       out.leftLegX = 0.12;
       out.rightLegX = -0.12;
+      out.leftKneeX = 0.15;
+      out.rightKneeX = 0.15;
       out.leftArmX = -0.25;
       out.rightArmX = -0.65;
+      out.leftElbowX = -0.35;
+      out.rightElbowX = -0.45;
       break;
     }
     case 'badminton_swing': {
@@ -153,6 +229,7 @@ export function computeCharacterPose(
       out.rightArmX = -1.65;
       out.rightArmZ = -0.28;
       out.leftArmX = 0.25;
+      out.rightElbowX = -0.15;
       break;
     }
   }
@@ -174,4 +251,55 @@ export function lerpCharacterPose(
   current.rightArmX = lerp(current.rightArmX, target.rightArmX);
   current.leftArmZ = lerp(current.leftArmZ, target.leftArmZ);
   current.rightArmZ = lerp(current.rightArmZ, target.rightArmZ);
+  current.torsoYaw = lerp(current.torsoYaw ?? 0, target.torsoYaw ?? 0);
+  current.torsoRoll = lerp(current.torsoRoll ?? 0, target.torsoRoll ?? 0);
+  current.hipYaw = lerp(current.hipYaw ?? 0, target.hipYaw ?? 0);
+  current.hipSwayX = lerp(current.hipSwayX ?? 0, target.hipSwayX ?? 0);
+  current.leftFootX = lerp(current.leftFootX ?? 0, target.leftFootX ?? 0);
+  current.rightFootX = lerp(current.rightFootX ?? 0, target.rightFootX ?? 0);
+  current.leftElbowX = lerp(current.leftElbowX ?? -0.16, target.leftElbowX ?? -0.16);
+  current.rightElbowX = lerp(current.rightElbowX ?? -0.16, target.rightElbowX ?? -0.16);
+  current.headPitch = lerp(current.headPitch ?? 0, target.headPitch ?? 0);
+  current.headYaw = lerp(current.headYaw ?? 0, target.headYaw ?? 0);
+}
+
+/**
+ * Velocity-driven locomotion state selection with simple hysteresis to prevent
+ * rapid flicker between idle/walk/run/sprint.
+ */
+export function selectLocomotionState(params: {
+  horizSpeed: number;
+  isGrounded: boolean;
+  landingTimer: number;
+  isSprinting: boolean;
+  isSitting?: boolean;
+  currentState?: CharacterAnimationState;
+}): CharacterAnimationState {
+  const speed = Number.isFinite(params.horizSpeed) ? Math.max(0, params.horizSpeed) : 0;
+  if (params.isSitting) return 'sit';
+  if (!params.isGrounded) return 'jump';
+  if (params.landingTimer > 0 && speed < 1.8) return 'land';
+
+  const cur = params.currentState ?? 'idle';
+  const idleEnter = cur === 'idle' ? 0.55 : 0.35;
+  if (speed < idleEnter) return 'idle';
+  if (params.isSprinting && speed > 5.0) return 'sprint';
+  const runEnter = cur === 'run' || cur === 'sprint' ? 7.6 : 8.4;
+  if (speed > runEnter) return 'run';
+  return 'walk';
+}
+
+/**
+ * Computes stride phase rate (rad/s) matched to physical ground speed
+ * to minimize visual foot sliding across walk, run, and sprint.
+ */
+export function computeStrideCadence(
+  state: CharacterAnimationState,
+  horizSpeed: number
+): number {
+  const speed = Number.isFinite(horizSpeed) ? Math.max(0, horizSpeed) : 0;
+  if (state === 'sprint') return speed * 1.18;
+  if (state === 'run') return speed * 1.24;
+  if (state === 'walk') return speed * 1.48;
+  return 0;
 }

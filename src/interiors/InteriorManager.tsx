@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { livePlayerTransform, useGameStore } from '../state/gameStore';
 import { audioManager } from '../audio/audioManager';
+import { AudioZoneId, selectAudioZone } from '../audio/spatialAudio';
 import { INTERIOR_BUILDINGS, resolvePlayerInterior } from './interiorLayouts';
 import { InteriorBuildingId } from './interiorTypes';
 
@@ -14,6 +15,9 @@ export const InteriorManager: React.FC = () => {
   const lastBuildingId = useRef<InteriorBuildingId | null>(null);
   const lastFloor = useRef<0 | 1>(0);
   const lastRoomName = useRef<string | null>(null);
+  const lastZoneId = useRef<AudioZoneId>('main_gate');
+  const lastPeriod = useRef<string>('');
+  const lastWeather = useRef<string>('');
   const lastLoadedRef = useRef<Record<InteriorBuildingId, boolean>>({
     admin_block: true,
     boys_hostel_1: false,
@@ -54,6 +58,22 @@ export const InteriorManager: React.FC = () => {
     const bId = resolved.building?.id ?? null;
     const roomName = resolved.room?.name ?? null;
 
+    const gs = useGameStore.getState();
+    const zoneId = selectAudioZone({ x, z, buildingId: bId, roomName });
+    const period = gs.clockDisplay.period;
+    const weather = gs.weatherMode;
+
+    if (
+      zoneId !== lastZoneId.current ||
+      period !== lastPeriod.current ||
+      weather !== lastWeather.current
+    ) {
+      lastZoneId.current = zoneId;
+      lastPeriod.current = period;
+      lastWeather.current = weather;
+      audioManager.setEnvironmentContext({ zoneId, period, weather });
+    }
+
     if (
       bId !== lastBuildingId.current ||
       resolved.floor !== lastFloor.current ||
@@ -63,7 +83,6 @@ export const InteriorManager: React.FC = () => {
       lastFloor.current = resolved.floor;
       lastRoomName.current = roomName;
 
-      audioManager.setIndoorState(bId !== null);
       setCurrentInterior({
         buildingId: bId,
         buildingName: resolved.building?.name ?? null,

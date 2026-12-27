@@ -1,7 +1,72 @@
 import * as THREE from 'three';
 
+export interface PbrTextureSet {
+  map: THREE.Texture;
+  normalMap: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
+}
+
 class AssetManager {
   private textures = new Map<string, THREE.CanvasTexture>();
+  private pbrTextures = new Map<string, THREE.Texture>();
+  private pbrSets = new Map<string, PbrTextureSet>();
+  private textureLoader =
+    typeof THREE.TextureLoader === 'function' ? new THREE.TextureLoader() : null;
+
+  private loadTiledPbrMap(
+    url: string,
+    repeatX: number,
+    repeatY: number,
+    isColor: boolean,
+    anisotropy: number
+  ): THREE.Texture | null {
+    if (!this.textureLoader || typeof window === 'undefined') return null;
+    const key = `${url}_${repeatX}_${repeatY}_${anisotropy}`;
+    const cached = this.pbrTextures.get(key);
+    if (cached) return cached;
+    const tex = this.textureLoader.load(url);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = anisotropy;
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    this.pbrTextures.set(key, tex);
+    return tex;
+  }
+
+  /**
+   * Loads Poly Haven 1K CC0 PBR maps (Diffuse, Normal, Roughness) with procedural fallback.
+   */
+  public getPbrTextureSet(
+    id: 'leafy_grass' | 'asphalt_02' | 'brushed_concrete' | 'brown_mud' | 'bark_brown_02',
+    repeatX: number,
+    repeatY: number,
+    anisotropy = 4
+  ): PbrTextureSet {
+    const cacheKey = `${id}_${repeatX}_${repeatY}_${anisotropy}`;
+    const existing = this.pbrSets.get(cacheKey);
+    if (existing) return existing;
+
+    const base = `/assets/textures/${id}`;
+    const diff = this.loadTiledPbrMap(`${base}/Diffuse.jpg`, repeatX, repeatY, true, anisotropy);
+    const nor = this.loadTiledPbrMap(`${base}/nor_gl.jpg`, repeatX, repeatY, false, anisotropy);
+    const rough = this.loadTiledPbrMap(`${base}/Rough.jpg`, repeatX, repeatY, false, anisotropy);
+
+    const fallbackMap =
+      id === 'asphalt_02'
+        ? this.getRoadTexture()
+        : id === 'brushed_concrete'
+          ? this.getPlazaTexture()
+          : this.getGrassTexture();
+
+    const set: PbrTextureSet = {
+      map: diff ?? fallbackMap,
+      normalMap: nor,
+      roughnessMap: rough,
+    };
+    this.pbrSets.set(cacheKey, set);
+    return set;
+  }
 
   public getRoadTexture(): THREE.CanvasTexture {
     return this.getOrCreateTexture('road', 256, 256, (ctx, w, h) => {
@@ -144,9 +209,108 @@ class AssetManager {
     });
   }
 
+  public getContactShadowTexture(): THREE.CanvasTexture {
+    return this.getOrCreateTexture('contact_shadow', 128, 128, (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.08, w / 2, h / 2, w * 0.48);
+      grad.addColorStop(0, 'rgba(8, 10, 14, 0.58)');
+      grad.addColorStop(0.55, 'rgba(10, 12, 16, 0.28)');
+      grad.addColorStop(1, 'rgba(10, 12, 16, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    });
+  }
+
+  public getLeafClusterTexture(): THREE.CanvasTexture {
+    return this.getOrCreateTexture('leaf_cluster_alpha', 512, 512, (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w / 2;
+      const cy = h / 2;
+      // Subtle inner twigs
+      ctx.strokeStyle = '#3b2d22';
+      ctx.lineWidth = 4;
+      for (let t = 0; t < 7; t++) {
+        const ang = (t / 7) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + 40);
+        ctx.lineTo(cx + Math.cos(ang) * 145, cy + Math.sin(ang) * 145);
+        ctx.stroke();
+      }
+      // 95 crisp overlapping natural leaves around canopy cluster
+      for (let i = 0; i < 95; i++) {
+        const seed1 = Math.sin(i * 19.31 + 0.4) * 43758.54;
+        const seed2 = Math.cos(i * 47.17 + 1.2) * 24634.63;
+        const rNorm = Math.sqrt((seed1 - Math.floor(seed1)) * 0.92);
+        const theta = (seed2 - Math.floor(seed2)) * Math.PI * 2;
+        const lx = cx + Math.cos(theta) * rNorm * 195;
+        const ly = cy + Math.sin(theta) * rNorm * 185;
+        const leafLen = 28 + (i % 5) * 7;
+        const leafWid = leafLen * 0.52;
+        const rot = theta + ((i % 7) - 3) * 0.28;
+
+        // Sunlit top/outer leaves brighter, inner leaves deeper shade
+        const heightBias = 1 - ly / h;
+        const shade = 0.65 + heightBias * 0.45 + ((i % 3) - 1) * 0.08;
+        const r = Math.min(255, Math.round(72 * shade));
+        const g = Math.min(255, Math.round(122 * shade));
+        const b = Math.min(255, Math.round(52 * shade));
+
+        ctx.save();
+        ctx.translate(lx, ly);
+        ctx.rotate(rot);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.beginPath();
+        ctx.moveTo(-leafLen * 0.5, 0);
+        ctx.quadraticCurveTo(0, -leafWid, leafLen * 0.55, 0);
+        ctx.quadraticCurveTo(0, leafWid, -leafLen * 0.5, 0);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${Math.min(255, r + 24)},${Math.min(255, g + 28)},${b},0.65)`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-leafLen * 0.42, 0);
+        ctx.lineTo(leafLen * 0.45, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+  }
+
+  public getPalmFrondTexture(): THREE.CanvasTexture {
+    return this.getOrCreateTexture('palm_frond_alpha', 256, 512, (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w / 2;
+      // Central rib
+      ctx.strokeStyle = '#5a7038';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(cx, h - 10);
+      ctx.lineTo(cx, 18);
+      ctx.stroke();
+
+      // Feathered leaflets along both sides
+      for (let i = 0; i < 26; i++) {
+        const t = i / 25;
+        const y = h - 36 - t * (h - 68);
+        const span = Math.sin(Math.pow(t, 0.72) * Math.PI) * 112 + 12;
+        const g = Math.round(98 + t * 38 + (i % 3) * 8);
+        ctx.fillStyle = `rgb(56, ${g}, 42)`;
+        for (const dir of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(cx, y + 4);
+          ctx.quadraticCurveTo(cx + dir * span * 0.6, y - 18, cx + dir * span, y + 10);
+          ctx.quadraticCurveTo(cx + dir * span * 0.5, y + 8, cx, y + 10);
+          ctx.fill();
+        }
+      }
+    });
+  }
+
   public disposeAll(): void {
     this.textures.forEach((tex) => tex.dispose());
     this.textures.clear();
+    this.pbrTextures.forEach((tex) => tex.dispose());
+    this.pbrTextures.clear();
+    this.pbrSets.clear();
   }
 
   private getOrCreateTexture(

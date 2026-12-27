@@ -44,4 +44,15 @@ export interface CharacterPose {
   rightArmX: number;
   leftArmZ: number;
   rightArmZ: number;
+  // Optional skeletal articulation channels (smoothly driven by AvatarGltfView)
+  torsoYaw?: number;
+  torsoRoll?: number;
+  hipYaw?: number;
+  hipSwayX?: number;
+  leftFootX?: number;
+  rightFootX?: number;
+  leftElbowX?: number;
+  rightElbowX?: number;
+  headPitch?: number;
+  headYaw?: number;
 }

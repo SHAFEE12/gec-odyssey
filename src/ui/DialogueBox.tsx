@@ -9,35 +9,35 @@ export const DialogueBox: React.FC = () => {
   if (!dialogue) return null;
 
   return (
-    <div className="dialogue-overlay">
+    <div className="dialogue-overlay" role="dialog" aria-label={`Conversation with ${dialogue.name}`}>
       <div className="dialogue-card">
         <div className="dialogue-header">
           <div>
-            <div className="dialogue-role">{dialogue.roleLabel.toUpperCase()}</div>
             <div className="dialogue-name">{dialogue.name}</div>
+            <div className="dialogue-role">{dialogue.roleLabel}</div>
           </div>
           <span className="dialogue-activity">{dialogue.activity}</span>
         </div>
 
         <p className="dialogue-text">
-          {showDirections ? dialogue.directionsHint : dialogue.greeting}
+          &ldquo;{showDirections ? dialogue.directionsHint : dialogue.greeting}&rdquo;
         </p>
 
         <div className="dialogue-actions">
           <button
-            className="btn-secondary"
+            className="aaa-choice"
             onClick={() => setShowDirections((v) => !v)}
           >
-            {showDirections ? 'GREETING' : 'ASK FOR DIRECTIONS'}
+            {showDirections ? 'Back' : 'Ask directions'}
           </button>
           <button
-            className="btn-primary"
+            className="aaa-choice active"
             onClick={() => {
               setShowDirections(false);
               closeDialogue();
             }}
           >
-            CLOSE [E / ESC]
+            Close [E]
           </button>
         </div>
       </div>

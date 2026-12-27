@@ -11,6 +11,12 @@ interface CarMeshProps {
   frWheelSpinRef: React.RefObject<THREE.Group>;
   rlWheelSpinRef: React.RefObject<THREE.Group>;
   rrWheelSpinRef: React.RefObject<THREE.Group>;
+  flSuspRef: React.RefObject<THREE.Group>;
+  frSuspRef: React.RefObject<THREE.Group>;
+  rlSuspRef: React.RefObject<THREE.Group>;
+  rrSuspRef: React.RefObject<THREE.Group>;
+  brakeLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
+  reverseLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
   tiltGroupRef: React.RefObject<THREE.Group>;
 }
 
@@ -42,6 +48,12 @@ export const CarMesh: React.FC<CarMeshProps> = ({
   frWheelSpinRef,
   rlWheelSpinRef,
   rrWheelSpinRef,
+  flSuspRef,
+  frSuspRef,
+  rlSuspRef,
+  rrSuspRef,
+  brakeLightMatRef,
+  reverseLightMatRef,
   tiltGroupRef,
 }) => {
   return (
@@ -105,36 +117,48 @@ export const CarMesh: React.FC<CarMeshProps> = ({
         />
       </mesh>
 
-      {/* Tail Lights */}
+      {/* Tail Lights & Reverse Lights */}
       <mesh position={[-0.58, 0.66, -1.87]} rotation={[0, Math.PI, 0]}>
         <planeGeometry args={[0.36, 0.16]} />
-        <meshStandardMaterial color="#ff3b30" emissive="#d92118" emissiveIntensity={0.8} />
+        <meshStandardMaterial ref={brakeLightMatRef} color="#ff3b30" emissive="#d92118" emissiveIntensity={0.8} />
       </mesh>
       <mesh position={[0.58, 0.66, -1.87]} rotation={[0, Math.PI, 0]}>
         <planeGeometry args={[0.36, 0.16]} />
         <meshStandardMaterial color="#ff3b30" emissive="#d92118" emissiveIntensity={0.8} />
       </mesh>
+      <mesh position={[0, 0.64, -1.87]} rotation={[0, Math.PI, 0]}>
+        <planeGeometry args={[0.26, 0.08]} />
+        <meshStandardMaterial ref={reverseLightMatRef} color="#e5e7eb" emissive="#ffffff" emissiveIntensity={0.0} />
+      </mesh>
 
-      {/* Front Left Wheel (Steering + Spin) */}
-      <group ref={flWheelPivotRef} position={[0.84, wheelRadius, 1.24]}>
-        <group ref={flWheelSpinRef}>
-          <WheelAssembly radius={wheelRadius} />
+      {/* Front Left Wheel (Suspension + Steering + Spin) */}
+      <group ref={flSuspRef} position={[0.84, wheelRadius, 1.24]}>
+        <group ref={flWheelPivotRef}>
+          <group ref={flWheelSpinRef}>
+            <WheelAssembly radius={wheelRadius} />
+          </group>
         </group>
       </group>
 
-      {/* Front Right Wheel (Steering + Spin) */}
-      <group ref={frWheelPivotRef} position={[-0.84, wheelRadius, 1.24]}>
-        <group ref={frWheelSpinRef}>
-          <WheelAssembly radius={wheelRadius} />
+      {/* Front Right Wheel (Suspension + Steering + Spin) */}
+      <group ref={frSuspRef} position={[-0.84, wheelRadius, 1.24]}>
+        <group ref={frWheelPivotRef}>
+          <group ref={frWheelSpinRef}>
+            <WheelAssembly radius={wheelRadius} />
+          </group>
         </group>
       </group>
 
-      {/* Rear Left & Right Wheels (Spin only) */}
-      <group ref={rlWheelSpinRef} position={[0.84, wheelRadius, -1.24]}>
-        <WheelAssembly radius={wheelRadius} />
+      {/* Rear Left & Right Wheels (Suspension + Spin) */}
+      <group ref={rlSuspRef} position={[0.84, wheelRadius, -1.24]}>
+        <group ref={rlWheelSpinRef}>
+          <WheelAssembly radius={wheelRadius} />
+        </group>
       </group>
-      <group ref={rrWheelSpinRef} position={[-0.84, wheelRadius, -1.24]}>
-        <WheelAssembly radius={wheelRadius} />
+      <group ref={rrSuspRef} position={[-0.84, wheelRadius, -1.24]}>
+        <group ref={rrWheelSpinRef}>
+          <WheelAssembly radius={wheelRadius} />
+        </group>
       </group>
 
       {/* Driver indicator visible slightly through cabin when occupied */}

@@ -11,9 +11,14 @@ function loadStats(): SportStats {
     if (!raw) return { matchesPlayed: 0, wins: 0, losses: 0 };
     const p = JSON.parse(raw) as Partial<SportStats>;
     return {
-      matchesPlayed: typeof p.matchesPlayed === 'number' ? Math.max(0, p.matchesPlayed) : 0,
-      wins: typeof p.wins === 'number' ? Math.max(0, p.wins) : 0,
-      losses: typeof p.losses === 'number' ? Math.max(0, p.losses) : 0,
+      matchesPlayed:
+        typeof p.matchesPlayed === 'number' && Number.isFinite(p.matchesPlayed)
+          ? Math.max(0, p.matchesPlayed)
+          : 0,
+      wins:
+        typeof p.wins === 'number' && Number.isFinite(p.wins) ? Math.max(0, p.wins) : 0,
+      losses:
+        typeof p.losses === 'number' && Number.isFinite(p.losses) ? Math.max(0, p.losses) : 0,
     };
   } catch {
     return { matchesPlayed: 0, wins: 0, losses: 0 };
@@ -38,7 +43,9 @@ interface BadmintonStoreState {
   countdownSec: number;
   pointMessage: string;
   stats: SportStats;
+  benchmarkIsolation: boolean;
 
+  setBenchmarkIsolation: (active: boolean) => void;
   setDifficulty: (d: SportDifficulty) => void;
   startMatch: () => void;
   setCountdown: (sec: number) => void;
@@ -59,7 +66,9 @@ export const useBadmintonStore = create<BadmintonStoreState>((set, get) => ({
   countdownSec: 3,
   pointMessage: '',
   stats: loadStats(),
+  benchmarkIsolation: false,
 
+  setBenchmarkIsolation: (benchmarkIsolation) => set({ benchmarkIsolation }),
   setDifficulty: (difficulty) => set({ difficulty }),
 
   startMatch: () => {
@@ -93,12 +102,16 @@ export const useBadmintonStore = create<BadmintonStoreState>((set, get) => ({
     gameEvents.emit('SPORT_POINT_SCORED', 'badminton', { scorer, playerScore, opponentScore });
 
     if (matchWinner) {
-      const nextStats: SportStats = {
-        matchesPlayed: s.stats.matchesPlayed + 1,
-        wins: s.stats.wins + (matchWinner === 'player' ? 1 : 0),
-        losses: s.stats.losses + (matchWinner === 'opponent' ? 1 : 0),
-      };
-      saveStats(nextStats);
+      const nextStats: SportStats = s.benchmarkIsolation
+        ? s.stats
+        : {
+            matchesPlayed: s.stats.matchesPlayed + 1,
+            wins: s.stats.wins + (matchWinner === 'player' ? 1 : 0),
+            losses: s.stats.losses + (matchWinner === 'opponent' ? 1 : 0),
+          };
+      if (!s.benchmarkIsolation) {
+        saveStats(nextStats);
+      }
 
       set({
         playerScore,

@@ -1,6 +1,6 @@
 import React from 'react';
 import * as THREE from 'three';
-import { useCharacterStore } from '../character/characterStore';
+import { SeatedAvatarRider } from './VehicleGltfViews';
 
 interface MotorcycleMeshProps {
   accentColor: string;
@@ -10,6 +10,8 @@ interface MotorcycleMeshProps {
   rearWheelRef: React.RefObject<THREE.Group>;
   steerPivotRef: React.RefObject<THREE.Group>;
   tiltGroupRef: React.RefObject<THREE.Group>;
+  riderRef: React.RefObject<THREE.Group>;
+  brakeLightMatRef: React.RefObject<THREE.MeshStandardMaterial>;
 }
 
 /**
@@ -25,8 +27,9 @@ export const MotorcycleMesh: React.FC<MotorcycleMeshProps> = ({
   rearWheelRef,
   steerPivotRef,
   tiltGroupRef,
+  riderRef,
+  brakeLightMatRef,
 }) => {
-  const appearance = useCharacterStore((s) => s.appearance);
   return (
     <group ref={tiltGroupRef} position={[0, -0.56, 0]}>
       {/* Rear Wheel */}
@@ -120,7 +123,7 @@ export const MotorcycleMesh: React.FC<MotorcycleMeshProps> = ({
       </mesh>
       <mesh position={[0, 0.62, -0.89]}>
         <boxGeometry args={[0.16, 0.08, 0.04]} />
-        <meshStandardMaterial color="#ff3b30" emissive="#d92118" emissiveIntensity={0.8} />
+        <meshStandardMaterial ref={brakeLightMatRef} color="#ff3b30" emissive="#d92118" emissiveIntensity={0.8} />
       </mesh>
 
       {/* Chrome Exhaust Pipe (Right side) */}
@@ -129,43 +132,14 @@ export const MotorcycleMesh: React.FC<MotorcycleMeshProps> = ({
         <meshStandardMaterial color="#aeb6bf" metalness={0.85} roughness={0.25} />
       </mesh>
 
-      {/* Seated Rider Mesh (uses player's live customized appearance) */}
+      {/* Seated Avatar Rider (uses player's rigged GLB, never blocky dummy) */}
       {isDriven && (
-        <group position={[0, 0.45, -0.22]}>
-          <mesh position={[0, 0.58, 0.08]} rotation={[0.28, 0, 0]} castShadow>
-            <boxGeometry args={[0.38, 0.52, 0.22]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
-          {appearance.backpackStyle !== 'none' && (
-            <mesh position={[0, 0.62, -0.09]} rotation={[0.28, 0, 0]}>
-              <boxGeometry args={[0.28, 0.38, 0.12]} />
-              <meshStandardMaterial color={appearance.backpackColor} roughness={0.85} />
-            </mesh>
-          )}
-          <mesh position={[0, 0.98, 0.18]} castShadow>
-            <sphereGeometry args={[0.16, 12, 12]} />
-            <meshStandardMaterial color={appearance.skinColor} roughness={0.75} />
-          </mesh>
-          <mesh position={[0, 1.04, 0.17]}>
-            <sphereGeometry args={[0.175, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.6]} />
-            <meshStandardMaterial color={appearance.hairColor} roughness={0.4} metalness={0.3} />
-          </mesh>
-          <mesh position={[-0.22, 0.62, 0.32]} rotation={[1.05, 0, -0.18]}>
-            <boxGeometry args={[0.1, 0.46, 0.1]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
-          <mesh position={[0.22, 0.62, 0.32]} rotation={[1.05, 0, 0.18]}>
-            <boxGeometry args={[0.1, 0.46, 0.1]} />
-            <meshStandardMaterial color={appearance.topColor} roughness={0.8} />
-          </mesh>
-          <mesh position={[-0.2, 0.2, 0.08]} rotation={[-0.55, 0, 0.1]}>
-            <boxGeometry args={[0.14, 0.56, 0.14]} />
-            <meshStandardMaterial color={appearance.bottomColor} roughness={0.85} />
-          </mesh>
-          <mesh position={[0.2, 0.2, 0.08]} rotation={[-0.55, 0, -0.1]}>
-            <boxGeometry args={[0.14, 0.56, 0.14]} />
-            <meshStandardMaterial color={appearance.bottomColor} roughness={0.85} />
-          </mesh>
+        <group ref={riderRef}>
+          <SeatedAvatarRider
+            offset={[0, 0.04, -0.26]}
+            mode="ride_moto"
+            steerPivotRef={steerPivotRef}
+          />
         </group>
       )}
     </group>

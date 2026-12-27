@@ -1,3 +1,13 @@
+import {
+  AUDIO_ZONES,
+  AudioZoneId,
+  computeDistanceAttenuation,
+  FootstepSurface,
+  getAtmosphereAudioLevels,
+  getFootstepAcoustics,
+  SoundEventDeduplicator,
+} from './spatialAudio';
+
 class AudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -13,11 +23,28 @@ class AudioManager {
   private muted = false;
   private active = false;
   private indoor = false;
+  private zoneId: AudioZoneId = 'main_gate';
+  private period: 'morning' | 'afternoon' | 'evening' | 'night' = 'morning';
+  private weather: 'clear' | 'cloudy' | 'foggy' | 'rain' = 'clear';
+  private dedup = new SoundEventDeduplicator();
+  private birdMul = 0.75;
+  private insectTimer: number | null = null;
+  private insectMul = 0.0;
   private windFilterNode: BiquadFilterNode | null = null;
   private windGainNode: GainNode | null = null;
+  private rainFilterNode: BiquadFilterNode | null = null;
+  private rainGainNode: GainNode | null = null;
+  private rivalOsc: OscillatorNode | null = null;
+  private rivalGain: GainNode | null = null;
   private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private surfaceNoiseSrc: AudioBufferSourceNode | null = null;
+  private surfaceFilter: BiquadFilterNode | null = null;
+  private surfaceGain: GainNode | null = null;
+  private lastBrakeScreechMs = 0;
+  private lastCycleClickMs = 0;
 
   public unlockAndStart(): void {
     try {
@@ -53,16 +80,70 @@ class AudioManager {
   public setPlayingState(isPlaying: boolean): void {
     this.active = isPlaying;
     this.applyVolumes();
+    if (this.ctx && this.ctx.state !== 'closed') {
+      if (isPlaying && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      } else if (!isPlaying && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    }
+  }
+
+  public setListenerTransform(
+    x: number,
+    y: number,
+    z: number,
+    fx: number,
+    fy: number,
+    fz: number
+  ): void {
+    if (!this.ctx) return;
+    const l = this.ctx.listener;
+    if (!l) return;
+    if ('positionX' in l && l.positionX) {
+      const now = this.ctx.currentTime;
+      l.positionX.setTargetAtTime(x, now, 0.04);
+      l.positionY.setTargetAtTime(y, now, 0.04);
+      l.positionZ.setTargetAtTime(z, now, 0.04);
+      l.forwardX.setTargetAtTime(fx, now, 0.04);
+      l.forwardY.setTargetAtTime(fy, now, 0.04);
+      l.forwardZ.setTargetAtTime(fz, now, 0.04);
+    } else if (typeof (l as unknown as { setPosition?: (a: number, b: number, c: number) => void }).setPosition === 'function') {
+      (l as unknown as { setPosition: (a: number, b: number, c: number) => void }).setPosition(x, y, z);
+    }
+  }
+
+  public setEnvironmentContext(ctx: {
+    zoneId?: AudioZoneId;
+    period?: 'morning' | 'afternoon' | 'evening' | 'night';
+    weather?: 'clear' | 'cloudy' | 'foggy' | 'rain';
+  }): void {
+    if (ctx.zoneId) this.zoneId = ctx.zoneId;
+    if (ctx.period) this.period = ctx.period;
+    if (ctx.weather) this.weather = ctx.weather;
+
+    const zone = AUDIO_ZONES[this.zoneId] ?? AUDIO_ZONES.campus_outdoor;
+    this.indoor = zone.isIndoor;
+    const levels = getAtmosphereAudioLevels(this.period, this.weather, zone);
+    this.birdMul = levels.birds;
+    this.insectMul = levels.insects;
+
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      this.windFilterNode?.frequency.setTargetAtTime(
+        Math.min(zone.filterCutoffHz, this.indoor ? 220 : 420),
+        now,
+        0.35
+      );
+      this.windGainNode?.gain.setTargetAtTime(0.02 + levels.wind * 0.1, now, 0.35);
+      this.rainGainNode?.gain.setTargetAtTime(levels.rain * (this.indoor ? 0.045 : 0.11), now, 0.35);
+      this.rainFilterNode?.frequency.setTargetAtTime(this.indoor ? 520 : 1450, now, 0.35);
+    }
   }
 
   public setIndoorState(isIndoor: boolean): void {
     if (this.indoor === isIndoor) return;
-    this.indoor = isIndoor;
-    if (this.ctx && this.windFilterNode && this.windGainNode) {
-      const now = this.ctx.currentTime;
-      this.windFilterNode.frequency.setTargetAtTime(isIndoor ? 180 : 340, now, 0.25);
-      this.windGainNode.gain.setTargetAtTime(isIndoor ? 0.03 : 0.09, now, 0.25);
-    }
+    this.setEnvironmentContext({ zoneId: isIndoor ? 'academic_corridor' : 'campus_outdoor' });
   }
 
   public updateSettings(settings: {
@@ -78,47 +159,47 @@ class AudioManager {
     this.applyVolumes();
   }
 
-  public playFootstep(isSprinting: boolean): void {
+  public playFootstep(isSprinting: boolean, surface?: FootstepSurface): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.active || this.muted) return;
     if (this.ctx.state !== 'running') return;
 
+    const resolved: FootstepSurface = surface ?? (this.indoor ? 'indoor_tile' : 'asphalt');
+    const cfg = getFootstepAcoustics(resolved, isSprinting);
     const now = this.ctx.currentTime;
+    const pitchJitter = 0.92 + Math.random() * 0.16;
 
     // Low thud
     const osc = this.ctx.createOscillator();
     const oscGain = this.ctx.createGain();
     osc.type = 'sine';
-    const baseFreq = isSprinting ? 115 + Math.random() * 20 : 88 + Math.random() * 14;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.075);
+    osc.frequency.setValueAtTime(cfg.baseFreqHz * pitchJitter, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + cfg.durationSec + 0.02);
 
-    const level = isSprinting ? 0.22 : 0.14;
+    const level = isSprinting ? 0.2 : 0.13;
     oscGain.gain.setValueAtTime(level, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + cfg.durationSec + 0.03);
 
     osc.connect(oscGain);
     oscGain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.09);
+    osc.stop(now + cfg.durationSec + 0.04);
 
-    // Soft surface scuff (higher crisp click indoors on tiled floor)
+    // Surface-specific scuff noise
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = this.indoor
-      ? isSprinting ? 1800 : 1450
-      : isSprinting ? 1200 : 850;
-    filter.Q.value = this.indoor ? 2.4 : 1.2;
+    filter.frequency.value = cfg.noiseFreqHz * pitchJitter;
+    filter.Q.value = cfg.noiseQ;
 
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(isSprinting ? 0.08 : 0.045, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + (this.indoor ? 0.045 : 0.06));
+    nGain.gain.setValueAtTime(cfg.gain, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + cfg.durationSec);
 
     noise.connect(filter);
     filter.connect(nGain);
     nGain.connect(this.sfxGain);
-    noise.start(now, Math.random() * 1.2, 0.07);
+    noise.start(now, Math.random() * 1.2, cfg.durationSec + 0.02);
   }
 
   public playJump(): void {
@@ -219,34 +300,130 @@ class AudioManager {
   }
 
   public updateEngineSound(isDriving: boolean, speedKmh: number): void {
+    const norm = Math.min(1, Math.abs(speedKmh) / 65);
+    this.updateVehicleAudio({
+      active: isDriving,
+      kind: 'motorcycle',
+      speedMs: Math.abs(speedKmh) / 3.6,
+      rpmNorm: 0.14 + norm * 0.86,
+      throttleLoad: norm > 0.05 ? 0.6 : 0,
+      isBraking: false,
+      isPedaling: false,
+      surfaceNoiseGain: 0.025,
+      surfaceNoiseFreqHz: 420,
+      isWet: false,
+    });
+  }
+
+  public updateVehicleAudio(opts: {
+    active: boolean;
+    kind: 'motorcycle' | 'bicycle' | 'car';
+    speedMs: number;
+    rpmNorm: number;
+    throttleLoad: number;
+    isBraking: boolean;
+    isPedaling: boolean;
+    surfaceNoiseGain: number;
+    surfaceNoiseFreqHz: number;
+    isWet: boolean;
+  }): void {
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
+    const canPlay = opts.active && this.active && !this.muted && this.ctx.state === 'running';
 
-    if (isDriving && this.active && !this.muted) {
+    // 1. Engine synth (motorcycle & car only; bicycle stays quiet)
+    if (canPlay && opts.kind !== 'bicycle') {
       if (!this.engineOsc) {
         const osc = this.ctx.createOscillator();
+        const subOsc = this.ctx.createOscillator();
         const filter = this.ctx.createBiquadFilter();
         const gain = this.ctx.createGain();
         osc.type = 'sawtooth';
+        subOsc.type = 'triangle';
         osc.frequency.value = 52;
+        subOsc.frequency.value = 26;
         filter.type = 'lowpass';
         filter.frequency.value = 220;
-        gain.gain.value = 0.001;
+        gain.gain.value = 0.0005;
         osc.connect(filter);
+        subOsc.connect(filter);
         filter.connect(gain);
         gain.connect(this.sfxGain);
         osc.start();
+        subOsc.start();
         this.engineOsc = osc;
+        this.engineSubOsc = subOsc;
         this.engineFilter = filter;
         this.engineGain = gain;
       }
 
-      const norm = Math.min(1, Math.abs(speedKmh) / 65);
-      this.engineOsc.frequency.setTargetAtTime(50 + norm * 108, now, 0.08);
-      this.engineFilter?.frequency.setTargetAtTime(190 + norm * 520, now, 0.08);
-      this.engineGain?.gain.setTargetAtTime(0.045 + norm * 0.055, now, 0.08);
+      const rpm = Math.max(0, Math.min(1, opts.rpmNorm));
+      const load = Math.max(0, Math.min(1, opts.throttleLoad));
+      const isCar = opts.kind === 'car';
+      const baseHz = isCar ? 40 : 54;
+      const spanHz = isCar ? 82 : 126;
+      const freq = baseHz + rpm * spanHz;
+      const cutoff = (isCar ? 150 : 210) + rpm * (isCar ? 380 : 620) + load * 260;
+      const level = (isCar ? 0.032 : 0.038) + rpm * 0.032 + load * 0.025;
+
+      this.engineOsc.frequency.setTargetAtTime(freq, now, 0.06);
+      this.engineSubOsc?.frequency.setTargetAtTime(freq * 0.5, now, 0.06);
+      this.engineFilter?.frequency.setTargetAtTime(cutoff, now, 0.07);
+      this.engineGain?.gain.setTargetAtTime(level, now, 0.07);
     } else if (this.engineGain) {
-      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.1);
+    }
+
+    // 2. Tire / surface rolling noise (all moving vehicles)
+    if (canPlay && this.noiseBuffer && Math.abs(opts.speedMs) > 0.35) {
+      if (!this.surfaceNoiseSrc) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        src.loop = true;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 400;
+        filter.Q.value = 1.1;
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.0001;
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        src.start();
+        this.surfaceNoiseSrc = src;
+        this.surfaceFilter = filter;
+        this.surfaceGain = gain;
+      }
+
+      const speedNorm = Math.min(1, Math.abs(opts.speedMs) / 18);
+      const targetFreq = opts.surfaceNoiseFreqHz + speedNorm * (opts.isWet ? 480 : 240);
+      const targetGain = opts.surfaceNoiseGain * speedNorm * (opts.isBraking ? 1.45 : 1.0);
+      this.surfaceFilter?.frequency.setTargetAtTime(targetFreq, now, 0.08);
+      this.surfaceGain?.gain.setTargetAtTime(targetGain, now, 0.08);
+    } else if (this.surfaceGain) {
+      this.surfaceGain.gain.setTargetAtTime(0.0001, now, 0.1);
+    }
+
+    // 3. Bicycle chain cadence (pedaling) & freewheel click (coasting)
+    if (canPlay && opts.kind === 'bicycle' && Math.abs(opts.speedMs) > 0.6) {
+      const nowMs = performance.now();
+      const intervalMs = opts.isPedaling
+        ? Math.max(120, 340 - Math.abs(opts.speedMs) * 24)
+        : Math.max(70, 210 - Math.abs(opts.speedMs) * 16);
+      if (nowMs - this.lastCycleClickMs >= intervalMs) {
+        this.lastCycleClickMs = nowMs;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = opts.isPedaling ? 'triangle' : 'square';
+        osc.frequency.setValueAtTime(opts.isPedaling ? 620 : 1850, now);
+        osc.frequency.exponentialRampToValueAtTime(opts.isPedaling ? 280 : 900, now + 0.02);
+        gain.gain.setValueAtTime(opts.isPedaling ? 0.018 : 0.012, now);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.022);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(now);
+        osc.stop(now + 0.026);
+      }
     }
   }
 
@@ -291,19 +468,22 @@ class AudioManager {
     });
   }
 
-  public playBrakeScreech(): void {
+  public playBrakeScreech(isPaved = true): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted || !this.active) return;
     if (this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBrakeScreechMs < 240) return;
+    this.lastBrakeScreechMs = nowMs;
 
     const now = this.ctx.currentTime;
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 1800;
-    filter.Q.value = 6.0;
+    filter.frequency.value = isPaved ? 1750 : 520;
+    filter.Q.value = isPaved ? 5.5 : 1.4;
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.setValueAtTime(isPaved ? 0.04 : 0.055, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     noise.connect(filter);
     filter.connect(gain);
@@ -330,15 +510,138 @@ class AudioManager {
     osc.stop(now + 0.2);
   }
 
+  /**
+   * Single bounded spatial pass-by emitter for the closest active AI racing opponent.
+   */
+  public updateNearestRivalAudio(active: boolean, distance: number, speedKmh: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const atten = computeDistanceAttenuation(distance, 2.0, 26.0);
+
+    if (active && this.active && !this.muted && this.ctx.state === 'running' && atten > 0.02) {
+      if (!this.rivalOsc) {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.value = 60;
+        gain.gain.value = 0.0001;
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start();
+        this.rivalOsc = osc;
+        this.rivalGain = gain;
+      }
+      const norm = Math.min(1, Math.abs(speedKmh) / 68);
+      this.rivalOsc.frequency.setTargetAtTime(58 + norm * 115, now, 0.08);
+      this.rivalGain?.gain.setTargetAtTime(atten * 0.032, now, 0.08);
+    } else if (this.rivalGain) {
+      this.rivalGain.gain.setTargetAtTime(0.0001, now, 0.12);
+    }
+  }
+
+  public playRaceCountdown(sec: number): void {
+    if (!this.dedup.canPlay(`race_cd_${sec}`, 450)) return;
+    this.playTone(sec <= 1 ? 660 : 440, 0.14, 'triangle', 0.1);
+  }
+
+  public playRaceGo(): void {
+    if (!this.dedup.canPlay('race_go', 800)) return;
+    this.playTone(880, 0.28, 'triangle', 0.14);
+  }
+
+  public playRaceCheckpoint(): void {
+    if (!this.dedup.canPlay('race_cp', 350)) return;
+    this.playTone(587.33, 0.1, 'sine', 0.09);
+    this.playTone(783.99, 0.14, 'sine', 0.08, 0.07);
+  }
+
+  public playRaceLap(): void {
+    if (!this.dedup.canPlay('race_lap', 900)) return;
+    this.playTone(523.25, 0.12, 'triangle', 0.1);
+    this.playTone(659.25, 0.12, 'triangle', 0.1, 0.09);
+    this.playTone(783.99, 0.18, 'triangle', 0.11, 0.18);
+  }
+
+  public playRaceWrongWay(): void {
+    if (!this.dedup.canPlay('race_wrong_way', 1600)) return;
+    this.playTone(260, 0.12, 'sawtooth', 0.06);
+  }
+
+  public playRaceFinish(won: boolean): void {
+    if (!this.dedup.canPlay('race_finish', 1200)) return;
+    const notes = won ? [523.25, 659.25, 783.99, 1046.5] : [440, 392, 329.63];
+    notes.forEach((n, i) => this.playTone(n, 0.2, 'triangle', 0.11, i * 0.1));
+  }
+
+  public playBadmintonServe(): void {
+    if (!this.dedup.canPlay('bm_serve', 200)) return;
+    this.playTone(310, 0.07, 'triangle', 0.1);
+  }
+
+  public playBadmintonHit(isSmash: boolean): void {
+    if (!this.dedup.canPlay('bm_hit', 140)) return;
+    this.playTone(isSmash ? 240 : 420, isSmash ? 0.08 : 0.055, 'triangle', isSmash ? 0.14 : 0.09);
+  }
+
+  public playBadmintonPoint(playerScored: boolean): void {
+    if (!this.dedup.canPlay('bm_point', 400)) return;
+    this.playTone(playerScored ? 659.25 : 293.66, 0.16, 'sine', 0.09);
+  }
+
+  public playBadmintonMatchEnd(won: boolean): void {
+    if (!this.dedup.canPlay('bm_end', 1000)) return;
+    const notes = won ? [523.25, 659.25, 783.99] : [392, 329.63, 261.63];
+    notes.forEach((n, i) => this.playTone(n, 0.22, 'sine', 0.1, i * 0.12));
+  }
+
+  private playTone(
+    freq: number,
+    durationSec: number,
+    type: OscillatorType,
+    level: number,
+    delaySec = 0
+  ): void {
+    if (!this.ctx || !this.sfxGain || this.muted || !this.active) return;
+    if (this.ctx.state !== 'running') return;
+    const start = this.ctx.currentTime + delaySec;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(level, start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0005, start + durationSec);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(start);
+    osc.stop(start + durationSec + 0.02);
+  }
+
   public dispose(): void {
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
     }
+    if (this.insectTimer !== null) {
+      window.clearTimeout(this.insectTimer);
+      this.insectTimer = null;
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.engineOsc = null;
+    this.engineSubOsc = null;
+    this.engineFilter = null;
+    this.engineGain = null;
+    this.surfaceNoiseSrc = null;
+    this.surfaceFilter = null;
+    this.surfaceGain = null;
+    this.rainFilterNode = null;
+    this.rainGainNode = null;
+    this.rivalOsc = null;
+    this.rivalGain = null;
+    this.dedup.reset();
     this.ambienceStarted = false;
   }
 
@@ -385,19 +688,75 @@ class AudioManager {
     wind.start();
     lfo.start();
 
+    // Shared rain ambience loop (gain stays near 0 unless weather === 'rain')
+    const rain = this.ctx.createBufferSource();
+    rain.buffer = this.noiseBuffer;
+    rain.loop = true;
+    const rainFilter = this.ctx.createBiquadFilter();
+    rainFilter.type = 'bandpass';
+    rainFilter.frequency.value = 1450;
+    rainFilter.Q.value = 0.65;
+    const rainGain = this.ctx.createGain();
+    rainGain.gain.value = 0.0001;
+    this.rainFilterNode = rainFilter;
+    this.rainGainNode = rainGain;
+    rain.connect(rainFilter);
+    rainFilter.connect(rainGain);
+    rainGain.connect(this.ambienceGain);
+    rain.start();
+
     this.scheduleNextBird();
+    this.scheduleNextInsect();
+    this.setEnvironmentContext({});
   }
 
   private scheduleNextBird(): void {
+    if (!this.ambienceStarted || !this.ctx) return;
+    if (this.birdTimer !== null) window.clearTimeout(this.birdTimer);
     const delay = 3200 + Math.random() * 5200;
     this.birdTimer = window.setTimeout(() => {
+      this.birdTimer = null;
+      if (!this.ambienceStarted || !this.ctx) return;
       this.playBirdChirp();
       this.scheduleNextBird();
     }, delay);
   }
 
+  private scheduleNextInsect(): void {
+    if (!this.ambienceStarted || !this.ctx) return;
+    if (this.insectTimer !== null) window.clearTimeout(this.insectTimer);
+    const delay = 2200 + Math.random() * 3400;
+    this.insectTimer = window.setTimeout(() => {
+      this.insectTimer = null;
+      if (!this.ambienceStarted || !this.ctx) return;
+      this.playInsectChirp();
+      this.scheduleNextInsect();
+    }, delay);
+  }
+
+  private playInsectChirp(): void {
+    if (!this.ctx || !this.ambienceGain || !this.active || this.muted || this.insectMul <= 0.05) return;
+    if (this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const freq = 3600 + Math.random() * 750;
+    for (let i = 0; i < 3; i++) {
+      const start = now + i * 0.075;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0005, start);
+      gain.gain.linearRampToValueAtTime(0.012 * this.insectMul, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.06);
+      osc.connect(gain);
+      gain.connect(this.ambienceGain);
+      osc.start(start);
+      osc.stop(start + 0.065);
+    }
+  }
+
   private playBirdChirp(): void {
-    if (!this.ctx || !this.ambienceGain || !this.active || this.muted || this.indoor) return;
+    if (!this.ctx || !this.ambienceGain || !this.active || this.muted || this.birdMul <= 0.05) return;
     if (this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;

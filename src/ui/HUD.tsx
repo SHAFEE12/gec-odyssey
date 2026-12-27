@@ -4,63 +4,52 @@ import { Minimap } from './Minimap';
 import { perfMonitor } from '../engine/perfMonitor';
 import { CAMPUS_RACES, MISSIONS } from '../missions/missionData';
 import { useProgressionStore } from '../missions/progressionStore';
-import { useCharacterStore } from '../character/characterStore';
+import { RaceHUD as CompetitiveRaceHUD } from '../racing/RaceHUD';
+import { RaceResultsModal } from '../racing/RaceResultsModal';
 
-/** Isolated clock subscription so simulation ticks never re-render the rest of HUD */
-const ClockBadge: React.FC = React.memo(() => {
-  const clockDisplay = useGameStore((s) => s.clockDisplay);
-  return (
-    <div className="meta-pill clock-pill">
-      {clockDisplay.formatted} • {clockDisplay.period.toUpperCase()}
-    </div>
-  );
+const ClockReadout: React.FC = React.memo(() => {
+  const formatted = useGameStore((s) => s.clockDisplay.formatted);
+  return <span className="hud-clock">{formatted}</span>;
 });
 
-const MissionTracker: React.FC = React.memo(() => {
-  const missionStatuses = useProgressionStore((s) => s.missionStatuses);
-  const completedObjectives = useProgressionStore((s) => s.completedObjectives);
-  const xp = useProgressionStore((s) => s.xp);
-  const level = useProgressionStore((s) => s.level);
+const EMPTY_OBJECTIVES: string[] = [];
 
+const MissionLine: React.FC = React.memo(() => {
+  const status = useProgressionStore((s) => s.missionStatuses[MISSIONS[0].id]);
+  const done = useProgressionStore((s) => s.completedObjectives[MISSIONS[0].id]) ?? EMPTY_OBJECTIVES;
   const story = MISSIONS[0];
-  const status = missionStatuses[story.id];
-  const done = completedObjectives[story.id] ?? [];
+  if (status === 'COMPLETED') return null;
   const nextObj = story.objectives.find((o) => !done.includes(o.id));
+  if (!nextObj) return null;
 
   return (
-    <div className="mission-tracker">
-      <div className="mission-head">
-        <span>{status === 'COMPLETED' ? 'ALL CLEAR' : story.title.toUpperCase()}</span>
-        <b>
-          LVL {level} • {xp} XP
-        </b>
-      </div>
-      {nextObj ? (
-        <div className="mission-obj">
-          {nextObj.label} ({done.length}/{story.objectives.length})
-        </div>
-      ) : (
-        <div className="mission-obj">Story complete — Explore or Race! [J]</div>
-      )}
+    <div className="hud-objective">
+      <span className="hud-obj-dot" />
+      <span>
+        {nextObj.label}{' '}
+        <span className="hud-obj-count">
+          ({done.length}/{story.objectives.length})
+        </span>
+      </span>
     </div>
   );
 });
 
-const RaceHud: React.FC = React.memo(() => {
+const TimeTrialHud: React.FC = React.memo(() => {
   const activeRace = useProgressionStore((s) => s.activeRace);
   if (!activeRace) return null;
   const def = CAMPUS_RACES.find((r) => r.id === activeRace.raceId);
   if (!def) return null;
 
   return (
-    <div className="race-hud">
+    <div className="race-overlay">
       {activeRace.phase === 'countdown' ? (
         <div className="race-countdown">{activeRace.countdownSec}</div>
       ) : (
         <>
-          <div className="race-time">{(activeRace.elapsedMs / 1000).toFixed(2)}s</div>
-          <div className="race-cp">
-            CP {activeRace.checkpointIndex + 1} / {def.checkpoints.length}
+          <div className="race-time">{(activeRace.elapsedMs / 1000).toFixed(2)}</div>
+          <div className="race-meta">
+            Checkpoint {activeRace.checkpointIndex + 1} / {def.checkpoints.length}
           </div>
         </>
       )}
@@ -68,16 +57,114 @@ const RaceHud: React.FC = React.memo(() => {
   );
 });
 
-const MissionToastBanner: React.FC = React.memo(() => {
+const NotificationBanner: React.FC = React.memo(() => {
   const toast = useProgressionStore((s) => s.toast);
   if (!toast) return null;
   return (
-    <div className={`mission-toast ${toast.kind}`}>
-      <div className="mission-toast-title">{toast.title}</div>
-      <div className="mission-toast-sub">{toast.subtitle}</div>
+    <div className="hud-notice">
+      <div className="hud-notice-title">{toast.title}</div>
+      <div className="hud-notice-sub">{toast.subtitle}</div>
     </div>
   );
 });
+
+const VehicleArcGauge: React.FC<{
+  speedKmh: number;
+  gear: number;
+  rpmNorm: number;
+  isBicycle: boolean;
+  isBraking: boolean;
+  isReversing: boolean;
+  canDismount: boolean;
+  vehicleName: string;
+  surfaceLabel: string;
+}> = ({
+  speedKmh,
+  gear,
+  rpmNorm,
+  isBicycle,
+  isBraking,
+  isReversing,
+  canDismount,
+  vehicleName,
+  surfaceLabel,
+}) => {
+  // 240-degree clean circular arc (r=44, circumference=276.46 -> 240deg = 184.3)
+  const r = 44;
+  const arcLen = 184.3;
+  const fillLen = isBicycle
+    ? Math.min(arcLen, (speedKmh / 28) * arcLen)
+    : Math.max(4, Math.min(arcLen, rpmNorm * arcLen));
+  const gearLabel = isBicycle ? '' : gear === -1 ? 'R' : gear === 0 ? 'N' : String(gear);
+
+  return (
+    <div className="vehicle-arc-hud">
+      <div className="arc-svg-wrap">
+        <svg viewBox="0 0 108 108" className="arc-svg">
+          <circle
+            cx="54"
+            cy="54"
+            r={r}
+            fill="none"
+            stroke="rgba(234, 231, 223, 0.14)"
+            strokeWidth="4"
+            strokeDasharray={`${arcLen} 277`}
+            strokeLinecap="round"
+            transform="rotate(150 54 54)"
+          />
+          {!isBicycle && (
+            <circle
+              cx="54"
+              cy="54"
+              r={r}
+              fill="none"
+              stroke="rgba(166, 61, 61, 0.65)"
+              strokeWidth="4"
+              strokeDasharray="28 277"
+              strokeDashoffset={-(arcLen - 28)}
+              strokeLinecap="round"
+              transform="rotate(150 54 54)"
+            />
+          )}
+          <circle
+            cx="54"
+            cy="54"
+            r={r}
+            fill="none"
+            stroke={!isBicycle && rpmNorm > 0.85 ? '#c4534a' : '#eae7df'}
+            strokeWidth="4.2"
+            strokeDasharray={`${fillLen} 277`}
+            strokeLinecap="round"
+            transform="rotate(150 54 54)"
+          />
+        </svg>
+        <div className="arc-center">
+          {!isBicycle ? (
+            <div className="arc-gear">{gearLabel}</div>
+          ) : (
+            <div className="arc-gear bike">{speedKmh}</div>
+          )}
+          <div className="arc-rule" />
+          <div className="arc-speed-row">
+            {!isBicycle && <b>{speedKmh}</b>}
+            <span>KM/H</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="arc-caption">
+        <span>{vehicleName}</span>
+        <span>&middot;</span>
+        <span>{surfaceLabel}</span>
+        {isBraking && <span className="arc-state">Brake</span>}
+        {isReversing && <span className="arc-state">Reverse</span>}
+      </div>
+      <div className="arc-exit-hint">
+        {canDismount ? '[E] Exit' : 'Slow down to exit'}
+      </div>
+    </div>
+  );
+};
 
 export const HUD: React.FC = () => {
   perfMonitor.recordHudRender();
@@ -89,77 +176,69 @@ export const HUD: React.FC = () => {
   const showFps = useGameStore((s) => s.showFps);
   const showControls = useGameStore((s) => s.showControls);
   const fps = useGameStore((s) => s.fps);
-  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const activeInteractable = useGameStore((s) => s.activeInteractable);
   const interactionToast = useGameStore((s) => s.interactionToast);
   const currentInterior = useGameStore((s) => s.currentInterior);
   const playerMode = useGameStore((s) => s.playerMode);
   const vehicleTelemetry = useGameStore((s) => s.vehicleTelemetry);
   const vehicleCameraMode = useGameStore((s) => s.vehicleCameraMode);
-  const displayName = useCharacterStore((s) => s.appearance.displayName);
 
   const healthPct = Math.max(0, Math.min(100, (health / maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (stamina / maxStamina) * 100));
+  const showVitals = healthPct < 99 || staminaPct < 99;
 
   return (
     <div className="hud-layer">
-      {/* Top-Left: Vitals + Current Campus Zone */}
+      {/* Subtle top-left location, clock & contextual vitals */}
       <div className="hud-top-left">
-        <div className="zone-pill">
-          <span className="zone-dot" />
-          <span>{telemetry.zone.toUpperCase()}</span>
+        <div className="hud-location-line">
+          <span className="hud-zone-name">{telemetry.zone}</span>
           {currentInterior.buildingId && (
-            <span className="floor-badge">
-              {currentInterior.floor === 1 ? '1ST FLR' : 'GND FLR'}
+            <span className="hud-floor-tag">
+              {currentInterior.floor === 1 ? '1F' : 'GF'}
             </span>
           )}
+          <span className="hud-sep">&middot;</span>
+          <ClockReadout />
         </div>
 
-        <div className="bars-box">
-          <div style={{ fontSize: 10, fontWeight: 800, color: '#93c5fd', letterSpacing: '0.08em' }}>
-            {displayName.toUpperCase()}
+        <div className={`hud-vitals ${showVitals ? 'active' : ''}`}>
+          <div className="vital-line">
+            <div className="vital-fill hp" style={{ width: `${healthPct}%` }} />
           </div>
-          <div className="bar-row">
-            <span className="bar-label">HP</span>
-            <div className="bar-track">
-              <div className="bar-fill hp" style={{ width: `${healthPct}%` }} />
-            </div>
-          </div>
-          <div className="bar-row">
-            <span className="bar-label">STM</span>
-            <div className="bar-track">
-              <div className="bar-fill stm" style={{ width: `${staminaPct}%` }} />
-            </div>
+          <div className="vital-line">
+            <div className="vital-fill stm" style={{ width: `${staminaPct}%` }} />
           </div>
         </div>
 
-        <MissionTracker />
+        <MissionLine />
       </div>
 
-      <RaceHud />
-      <MissionToastBanner />
+      <TimeTrialHud />
+      <CompetitiveRaceHUD />
+      <RaceResultsModal />
 
-      {/* Top-Right: FPS & System Status */}
-      <div className="hud-top-right">
-        {showFps && (
-          <div className="fps-pill" title="Avg FPS | 1% Low | Frame Time | Draw Calls | Triangles">
-            <b>{fps}</b> FPS
-            <span className="fps-details">
-              ({perfMonitor.latest.onePercentLowFps} 1%L • {perfMonitor.latest.frameTimeMs}ms • {perfMonitor.latest.drawCalls} DC • {Math.round(perfMonitor.latest.triangles / 1000)}k Δ • MM:{perfMonitor.latest.minimapMs}ms • HUD:{perfMonitor.latest.hudRendersPerSec}/s)
-            </span>
-          </div>
-        )}
-        <ClockBadge />
-        <div className="meta-pill">{graphicsQuality.toUpperCase()}</div>
-        <div className="meta-pill">[J] JOURNAL</div>
-        <div className="meta-pill">[M] MAP</div>
-        <div className="meta-pill">[ESC] PAUSE</div>
-      </div>
+      {/* Top-center unified notification (never overlaps interaction toast) */}
+      {interactionToast ? (
+        <div className="hud-notice">
+          <div className="hud-notice-title">{interactionToast.title}</div>
+          <div className="hud-notice-sub">{interactionToast.body}</div>
+        </div>
+      ) : (
+        <NotificationBanner />
+      )}
 
-      {/* Center Reticle */}
+      {/* Optional Display overlay (hidden by default unless enabled in Settings -> Display) */}
+      {showFps && (
+        <div className="hud-top-right">
+          <div className="hud-perf-chip">{fps} FPS</div>
+        </div>
+      )}
+
+      {/* Minimal Center Reticle */}
       <div className="reticle" />
 
-      {/* Contextual E-Key Interaction Prompt */}
+      {/* Unified Contextual Prompt */}
       {activeInteractable && (
         <div className="interact-prompt">
           <span className="interact-key">E</span>
@@ -167,67 +246,33 @@ export const HUD: React.FC = () => {
         </div>
       )}
 
-      {/* Interaction Info Toast */}
-      {interactionToast && (
-        <div className="interact-toast">
-          <div className="interact-toast-title">{interactionToast.title}</div>
-          <div className="interact-toast-body">{interactionToast.body}</div>
-        </div>
-      )}
-
-      {/* Bottom-Left: GTA Circular Minimap + Dynamic Controls Hint */}
+      {/* Bottom-Left: Minimal Minimap (+ contextual controls only when toggled in Settings) */}
       <div className="hud-bottom-left">
         <Minimap />
-        {showControls && playerMode !== 'DRIVING' && (
-          <div className="hud-controls-inline">
-            <div className="ctrl-title">CONTROLS [H]</div>
-            <div className="ctrl-grid">
-              <span><b>WASD</b> Move</span>
-              <span><b>SHIFT</b> Sprint</span>
-              <span><b>SPACE</b> Jump</span>
-              <span><b>E</b> Interact</span>
-              <span><b>M</b> Full Map</span>
-              <span><b>R</b> Respawn</span>
-            </div>
-          </div>
-        )}
-        {playerMode === 'DRIVING' && (
-          <div className="hud-controls-inline vehicle-controls">
-            <div className="ctrl-title">DRIVING • {vehicleCameraMode.toUpperCase()} CAM [C]</div>
-            <div className="ctrl-grid">
-              <span><b>W/S</b> Gas / Rev</span>
-              <span><b>A/D</b> Steer</span>
-              <span><b>SPACE</b> Brake</span>
-              <span><b>H</b> Horn</span>
-              <span><b>E</b> Exit</span>
-              <span><b>R</b> Reset</span>
-            </div>
+        {showControls && (
+          <div className="hud-hint-strip">
+            {playerMode === 'DRIVING' ? (
+              <span>W/S Drive &bull; A/D Steer &bull; Space Brake &bull; C Cam ({vehicleCameraMode}) &bull; E Exit</span>
+            ) : (
+              <span>WASD Move &bull; Shift Sprint &bull; E Interact &bull; M Map &bull; J Journal &bull; Esc Pause</span>
+            )}
           </div>
         )}
       </div>
 
-      {/* Bottom-Right: Speedometer (km/h while driving) or Coordinates */}
-      {playerMode === 'DRIVING' ? (
-        <div className="vehicle-hud">
-          <div className="vehicle-name">{vehicleTelemetry.vehicleName.toUpperCase()}</div>
-          <div className="vehicle-speed">
-            <b>{vehicleTelemetry.speedKmh}</b>
-            <span>KM/H</span>
-            {vehicleTelemetry.isBraking && <em className="brake-badge">BRAKE</em>}
-            {vehicleTelemetry.isReversing && <em className="rev-badge">REV</em>}
-          </div>
-          <div className="bar-track" style={{ width: 120, marginTop: 4 }}>
-            <div className="bar-fill hp" style={{ width: `${vehicleTelemetry.condition}%` }} />
-          </div>
-        </div>
-      ) : (
-        <div className="hud-bottom-right">
-          <span>{telemetry.speed.toFixed(1)} m/s</span>
-          <span>•</span>
-          <span>
-            X:{Math.round(telemetry.position[0])} Z:{Math.round(telemetry.position[2])}
-          </span>
-        </div>
+      {/* Bottom-Right: Automotive Arc Gauge while driving */}
+      {playerMode === 'DRIVING' && (
+        <VehicleArcGauge
+          speedKmh={vehicleTelemetry.speedKmh}
+          gear={vehicleTelemetry.gear}
+          rpmNorm={vehicleTelemetry.rpmNorm}
+          isBicycle={vehicleTelemetry.vehicleKind === 'bicycle'}
+          isBraking={vehicleTelemetry.isBraking}
+          isReversing={vehicleTelemetry.isReversing}
+          canDismount={vehicleTelemetry.canDismount}
+          vehicleName={vehicleTelemetry.vehicleName}
+          surfaceLabel={vehicleTelemetry.surfaceLabel}
+        />
       )}
     </div>
   );

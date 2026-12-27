@@ -6,7 +6,13 @@ import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { CampusWorld } from '../world/CampusWorld';
 import { PlayerController } from '../player/PlayerController';
 import { CameraController } from '../camera/CameraController';
-import { QUALITY_PRESETS, SPAWN_POINT, livePlayerTransform, useGameStore } from '../state/gameStore';
+import {
+  QUALITY_PRESETS,
+  SPAWN_POINT,
+  livePlayerTransform,
+  liveVehicleTransform,
+  useGameStore,
+} from '../state/gameStore';
 import { inputManager } from '../input/inputManager';
 import { audioManager } from '../audio/audioManager';
 import { assetManager } from '../assets/assetManager';
@@ -17,6 +23,7 @@ import { CAMPUS_NPCS } from '../npc/npcRegistry';
 import { liveNpcPositions } from '../npc/npcState';
 import { gameEvents } from '../events/gameEvents';
 import { useProgressionStore } from '../missions/progressionStore';
+import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { perfMonitor } from './perfMonitor';
 
@@ -67,18 +74,18 @@ const SceneLifecycleSignal: React.FC = () => {
     const runInitPipeline = async () => {
       try {
         const tEngine0 = performance.now();
-        setLoadingStage('engine_init', 20, 'Initializing 3D renderer & scene graph...');
+        setLoadingStage('engine_init', 20, 'Preparing campus');
         await new Promise((r) => requestAnimationFrame(r));
         if (cancelled) return;
         const engineInitMs = Number((performance.now() - tEngine0).toFixed(1));
 
         const tPhys0 = performance.now();
-        setLoadingStage('physics_init', 45, 'Initializing Rapier physics world...');
+        setLoadingStage('physics_init', 45, 'Setting up world');
         await new Promise((r) => requestAnimationFrame(r));
         if (cancelled) return;
         const physicsInitMs = Number((performance.now() - tPhys0).toFixed(1));
 
-        setLoadingStage('essential_assets', 70, 'Preparing campus materials & essential textures...');
+        setLoadingStage('essential_assets', 70, 'Loading materials');
         assetManager.getRoadTexture();
         assetManager.getPlazaTexture();
         assetManager.getGrassTexture();
@@ -93,9 +100,7 @@ const SceneLifecycleSignal: React.FC = () => {
         setLoadingStage(
           'optional_assets',
           85,
-          optionalUrls.length > 0
-            ? `Checking ${optionalUrls.length} optional campus 3D model(s)...`
-            : 'No external optional models queued (using procedural campus)...'
+          optionalUrls.length > 0 ? 'Loading vehicles and props' : 'Preparing campus geometry'
         );
         if (optionalUrls.length > 0) {
           await Promise.allSettled(
@@ -105,7 +110,7 @@ const SceneLifecycleSignal: React.FC = () => {
         if (cancelled) return;
 
         const tShader0 = performance.now();
-        setLoadingStage('shader_prep', 94, 'Compiling WebGL shaders...');
+        setLoadingStage('shader_prep', 94, 'Finalizing lighting');
         gl.compile(scene, camera);
         const shaderCompileMs = Number((performance.now() - tShader0).toFixed(1));
         const totalToPlayableMs = Number((performance.now() - tStart).toFixed(1));
@@ -230,6 +235,10 @@ export const GameEngine: React.FC = () => {
             if (prog.activeRace) {
               prog.cancelRace();
               prog.pushToast('race', 'RACE CANCELLED', 'Vehicle was reset during the time trial.');
+            }
+            if (liveRaceRuntime.active) {
+              useRaceStore.getState().cancelRace('Vehicle was reset during the competitive race.');
+              prog.pushToast('race', 'RACE CANCELLED', 'Vehicle was reset during the race.');
             }
             triggerVehicleReset();
           } else {
@@ -359,6 +368,16 @@ export const GameEngine: React.FC = () => {
       audioManager.dispose();
       assetManager.disposeAll();
       campusMaterials.disposeAll();
+      // Reset transient session states on unmount (e.g. Return to Main Menu)
+      useProgressionStore.getState().cancelRace();
+      useProgressionStore.getState().setBenchmarkIsolation(false);
+      useRaceStore.getState().returnToCampus();
+      useBadmintonStore.getState().exitMatch();
+      useBadmintonStore.getState().setBenchmarkIsolation(false);
+      liveVehicleTransform.active = false;
+      liveVehicleTransform.id = null;
+      liveVehicleTransform.speedMs = 0;
+      liveVehicleTransform.isBraking = false;
     };
   }, [
     pauseGame,
@@ -425,7 +444,7 @@ export const GameEngine: React.FC = () => {
           antialias: preset.antialias,
           powerPreference: 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.05,
+          toneMappingExposure: 0.94,
         }}
         camera={{ fov: 60, near: 0.2, far: preset.drawDistance + 120, position: [0, 5, 76] }}
       >

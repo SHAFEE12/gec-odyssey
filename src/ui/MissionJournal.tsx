@@ -8,6 +8,9 @@ import {
 import { useProgressionStore } from '../missions/progressionStore';
 import { useGameStore } from '../state/gameStore';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
+import { COMPETITIVE_RACES, DIFFICULTY_PROFILES } from '../racing/raceTracks';
+import { useRaceStore } from '../racing/raceStore';
+import { makeVersionedRecordKey, RaceDifficulty } from '../racing/raceTypes';
 
 export const MissionJournal: React.FC = () => {
   const isJournalOpen = useProgressionStore((s) => s.isJournalOpen);
@@ -20,10 +23,17 @@ export const MissionJournal: React.FC = () => {
   const discoveredLandmarks = useProgressionStore((s) => s.discoveredLandmarks);
   const unlockedAchievements = useProgressionStore((s) => s.unlockedAchievements);
   const raceBestMs = useProgressionStore((s) => s.raceBestMs);
+  const versionedRaceRecords = useProgressionStore((s) => s.versionedRaceRecords);
   const activeRace = useProgressionStore((s) => s.activeRace);
   const startRace = useProgressionStore((s) => s.startRace);
   const cancelRace = useProgressionStore((s) => s.cancelRace);
   const resetAllProgress = useProgressionStore((s) => s.resetAllProgress);
+
+  const compRaceState = useRaceStore((s) => s.raceState);
+  const selectedDifficulty = useRaceStore((s) => s.selectedDifficulty);
+  const setCompDifficulty = useRaceStore((s) => s.setDifficulty);
+  const prepareCompRace = useRaceStore((s) => s.prepareRace);
+  const cancelCompRace = useRaceStore((s) => s.cancelRace);
 
   const playerMode = useGameStore((s) => s.playerMode);
   const activeVehicleId = useGameStore((s) => s.activeVehicleId);
@@ -41,84 +51,51 @@ export const MissionJournal: React.FC = () => {
     race.eligibleVehicleKinds.includes(activeKind);
 
   return (
-    <div className="game-screen journal-screen">
-      <div className="journal-panel">
-        <div className="fullmap-header">
+    <div className="aaa-overlay" role="dialog" aria-modal="true" aria-label="Journal">
+      <div className="aaa-modal aaa-journal-modal">
+        <div className="aaa-modal-header">
           <div>
-            <div className="game-badge">MISSION JOURNAL & PROGRESSION [J]</div>
-            <h2 className="fullmap-title">
-              LEVEL {level} • {xp} XP
-            </h2>
+            <h2 className="aaa-modal-title">Journal</h2>
+            <div className="journal-subhead">
+              Level {level} &middot; {xp} XP
+            </div>
           </div>
-          <button className="btn-secondary" onClick={() => setJournalOpen(false)}>
-            CLOSE [J]
+          <button className="aaa-text-btn" onClick={() => setJournalOpen(false)}>
+            Close [J]
           </button>
         </div>
 
-        <div className="bar-track" style={{ width: '100%', height: 8 }}>
-          <div className="bar-fill stm" style={{ width: `${progressPct}%` }} />
+        <div className="journal-progress-line">
+          <div className="journal-progress-fill" style={{ width: `${progressPct}%` }} />
         </div>
 
         <div className="journal-grid">
           {/* Missions */}
-          <div className="journal-section">
-            <div className="ctrl-title">MISSIONS</div>
+          <div className="journal-col">
+            <div className="journal-section-label">Missions</div>
             {MISSIONS.map((m) => {
               const status = missionStatuses[m.id] ?? 'AVAILABLE';
               const done = completedObjectives[m.id] ?? [];
+              const nextObj = m.objectives.find((o) => !done.includes(o.id));
               return (
-                <div key={m.id} className="journal-card">
-                  <div className="journal-card-head">
-                    <b>{m.title}</b>
-                    <span className={`status-tag ${status.toLowerCase()}`}>{status}</span>
-                  </div>
-                  <p className="journal-desc">{m.description}</p>
-                  <div className="journal-meta">
-                    <span>
-                      Progress: {done.length} / {m.objectives.length}
+                <div key={m.id} className="journal-item">
+                  <div className="journal-item-head">
+                    <span>{m.title}</span>
+                    <span className={`journal-status ${status === 'COMPLETED' ? 'done' : ''}`}>
+                      {status === 'COMPLETED' ? 'Completed' : `${done.length}/${m.objectives.length}`}
                     </span>
-                    <span>+{m.xpReward} XP</span>
                   </div>
+                  <p className="journal-item-copy">{m.description}</p>
+                  {nextObj && status !== 'COMPLETED' && (
+                    <div className="journal-next-step">Current: {nextObj.label}</div>
+                  )}
+                  <div className="journal-reward">Reward: {m.xpReward} XP</div>
                 </div>
               );
             })}
-          </div>
 
-          {/* Challenges, Race & Achievements */}
-          <div className="journal-section">
-            <div className="ctrl-title">RING ROAD TIME TRIAL</div>
-            <div className="journal-card">
-              <div className="journal-card-head">
-                <b>{race.name}</b>
-                <span>
-                  {raceBestMs[race.id] !== undefined
-                    ? `Best: ${(raceBestMs[race.id] / 1000).toFixed(2)}s`
-                    : 'No Record'}
-                </span>
-              </div>
-              <p className="journal-desc">
-                Eligible: Motorcycle (`GEC-Rider 150`). Complete all {race.checkpoints.length} checkpoints in order.
-              </p>
-              {activeRace ? (
-                <button className="btn-ghost" onClick={cancelRace}>
-                  CANCEL RACE
-                </button>
-              ) : (
-                <button
-                  className="btn-primary"
-                  disabled={!isEligibleForRace}
-                  onClick={() => {
-                    startRace(race.id);
-                    setJournalOpen(false);
-                  }}
-                >
-                  {isEligibleForRace ? 'START TIME TRIAL' : 'MOUNT MOTORCYCLE TO START'}
-                </button>
-              )}
-            </div>
-
-            <div className="ctrl-title" style={{ marginTop: 10 }}>
-              EXPLORATION ({discoveredLandmarks.length} / {EXPLORATION_LANDMARKS.length})
+            <div className="journal-section-label" style={{ marginTop: 12 }}>
+              Landmarks ({discoveredLandmarks.length}/{EXPLORATION_LANDMARKS.length})
             </div>
             <div className="journal-tags">
               {EXPLORATION_LANDMARKS.map((lm) => (
@@ -130,41 +107,148 @@ export const MissionJournal: React.FC = () => {
                 </span>
               ))}
             </div>
+          </div>
 
-            <div className="ctrl-title" style={{ marginTop: 10 }}>
-              ACHIEVEMENTS ({unlockedAchievements.length} / {ACHIEVEMENTS.length})
+          {/* Racing & Achievements */}
+          <div className="journal-col">
+            <div className="journal-section-label">Races</div>
+
+            {/* Ring Road Time Trial */}
+            <div className="journal-item">
+              <div className="journal-item-head">
+                <span>{race.name}</span>
+                <span className="aaa-mono-val">
+                  {raceBestMs[race.id] !== undefined
+                    ? `${(raceBestMs[race.id] / 1000).toFixed(2)}s`
+                    : 'No record'}
+                </span>
+              </div>
+              <p className="journal-item-copy">
+                Motorcycle &middot; {race.checkpoints.length} checkpoints
+              </p>
+              <div style={{ marginTop: 4 }}>
+                {activeRace ? (
+                  <button className="aaa-choice" onClick={cancelRace}>
+                    Cancel race
+                  </button>
+                ) : (
+                  <button
+                    className={`aaa-choice ${isEligibleForRace ? 'active' : ''}`}
+                    disabled={!isEligibleForRace}
+                    onClick={() => {
+                      if (compRaceState !== 'AVAILABLE' && compRaceState !== 'CANCELLED') {
+                        cancelCompRace('Switched to Time Trial.');
+                      }
+                      startRace(race.id);
+                      setJournalOpen(false);
+                    }}
+                  >
+                    {isEligibleForRace ? 'Start race' : 'Mount motorcycle'}
+                  </button>
+                )}
+              </div>
             </div>
-            {ACHIEVEMENTS.map((a) => {
-              const unlocked = unlockedAchievements.includes(a.id);
+
+            {/* Competitive Races */}
+            <div className="aaa-choice-group" style={{ alignSelf: 'flex-start' }}>
+              {(['easy', 'normal', 'hard'] as RaceDifficulty[]).map((d) => (
+                <button
+                  key={d}
+                  className={`aaa-choice ${selectedDifficulty === d ? 'active' : ''}`}
+                  onClick={() => setCompDifficulty(d)}
+                >
+                  {DIFFICULTY_PROFILES[d].label}
+                </button>
+              ))}
+            </div>
+
+            {COMPETITIVE_RACES.filter((cr) => cr.enabled).map((cr) => {
+              const recKey = makeVersionedRecordKey({
+                raceId: cr.id,
+                trackVersion: cr.trackVersion,
+                vehicleKind: cr.vehicleKind,
+                physicsVersion: cr.physicsVersion,
+                raceMode: cr.raceMode,
+                difficulty: selectedDifficulty,
+              });
+              const rec = versionedRaceRecords[recKey];
+              const isEligible = playerMode === 'DRIVING' && activeKind === cr.vehicleKind;
+              const isCompActive =
+                compRaceState === 'PREPARING' ||
+                compRaceState === 'COUNTDOWN' ||
+                compRaceState === 'RACING';
+
               return (
-                <div key={a.id} className={`ach-row ${unlocked ? 'unlocked' : ''}`}>
-                  <b>{a.title}</b>
-                  <span>{unlocked ? 'UNLOCKED' : `+${a.xpBonus} XP`}</span>
+                <div key={cr.id} className="journal-item">
+                  <div className="journal-item-head">
+                    <span>{cr.name}</span>
+                    <span className="aaa-mono-val">
+                      {rec ? `${(rec.bestMs / 1000).toFixed(2)}s` : 'No record'}
+                    </span>
+                  </div>
+                  <p className="journal-item-copy">
+                    {cr.lapCount} laps &middot; {cr.opponentCount} opponents &middot;{' '}
+                    {DIFFICULTY_PROFILES[selectedDifficulty].label}
+                  </p>
+                  <div style={{ marginTop: 4 }}>
+                    {isCompActive ? (
+                      <button className="aaa-choice" onClick={() => cancelCompRace('Cancelled by player.')}>
+                        Cancel race
+                      </button>
+                    ) : (
+                      <button
+                        className={`aaa-choice ${isEligible ? 'active' : ''}`}
+                        disabled={!isEligible}
+                        onClick={() => {
+                          if (activeRace) cancelRace();
+                          prepareCompRace(cr.id, selectedDifficulty);
+                          setJournalOpen(false);
+                        }}
+                      >
+                        {isEligible ? 'Start race' : `Mount ${cr.vehicleKind}`}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
+
+            <div className="journal-section-label" style={{ marginTop: 12 }}>
+              Achievements ({unlockedAchievements.length}/{ACHIEVEMENTS.length})
+            </div>
+            <div className="journal-ach-list">
+              {ACHIEVEMENTS.map((a) => {
+                const unlocked = unlockedAchievements.includes(a.id);
+                return (
+                  <div key={a.id} className={`ach-row ${unlocked ? 'unlocked' : ''}`}>
+                    <span>{a.title}</span>
+                    <span className="aaa-mono-val">{unlocked ? 'Unlocked' : `+${a.xpBonus} XP`}</span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
 
         <div className="journal-footer">
           {!confirmReset ? (
-            <button className="btn-ghost" onClick={() => setConfirmReset(true)}>
-              RESET ALL PROGRESS
+            <button className="aaa-text-btn muted" onClick={() => setConfirmReset(true)}>
+              Reset progress
             </button>
           ) : (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <span style={{ fontSize: 12, color: '#fca5a5' }}>Reset all XP, missions & records?</span>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+              <span className="journal-item-copy">Reset all missions, XP, and records?</span>
               <button
-                className="btn-primary"
+                className="aaa-choice active"
                 onClick={() => {
                   resetAllProgress();
                   setConfirmReset(false);
                 }}
               >
-                CONFIRM RESET
+                Confirm
               </button>
-              <button className="btn-ghost" onClick={() => setConfirmReset(false)}>
-                CANCEL
+              <button className="aaa-choice" onClick={() => setConfirmReset(false)}>
+                Cancel
               </button>
             </div>
           )}

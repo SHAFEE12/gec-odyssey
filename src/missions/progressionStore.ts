@@ -1,5 +1,13 @@
 import { create } from 'zustand';
 import { GameEvent, gameEvents } from '../events/gameEvents';
+import { RACE_PHYSICS_VERSION } from '../vehicles/vehicleDynamics';
+import {
+  makeVersionedRecordKey,
+  RaceDifficulty,
+  RaceMode,
+  VersionedRaceRecord,
+} from '../racing/raceTypes';
+import { VehicleKind } from '../vehicles/vehicleTypes';
 import {
   ACHIEVEMENTS,
   CAMPUS_RACES,
@@ -20,6 +28,8 @@ interface PersistedSaveV1 {
   unlockedAchievements: string[];
   awardedIds: string[];
   raceBestMs: Record<string, number>;
+  raceBestPhysicsVersion: Record<string, number>;
+  versionedRaceRecords: Record<string, VersionedRaceRecord>;
 }
 
 const DEFAULT_SAVE: PersistedSaveV1 = {
@@ -34,27 +44,30 @@ const DEFAULT_SAVE: PersistedSaveV1 = {
   unlockedAchievements: [],
   awardedIds: [],
   raceBestMs: {},
+  raceBestPhysicsVersion: {},
+  versionedRaceRecords: {},
 };
 
-function loadSave(): PersistedSaveV1 {
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export function parseProgressionSave(raw: string | null): PersistedSaveV1 {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return DEFAULT_SAVE;
     const parsed = JSON.parse(raw) as Partial<PersistedSaveV1>;
-    if (typeof parsed !== 'object' || parsed === null || parsed.version !== SAVE_VERSION) {
+    if (!isPlainObject(parsed) || parsed.version !== SAVE_VERSION) {
       return DEFAULT_SAVE;
     }
     return {
       version: SAVE_VERSION,
       xp: typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) ? Math.max(0, parsed.xp) : 0,
-      missionStatuses:
-        parsed.missionStatuses && typeof parsed.missionStatuses === 'object'
-          ? { ...DEFAULT_SAVE.missionStatuses, ...parsed.missionStatuses }
-          : { ...DEFAULT_SAVE.missionStatuses },
-      completedObjectives:
-        parsed.completedObjectives && typeof parsed.completedObjectives === 'object'
-          ? parsed.completedObjectives
-          : {},
+      missionStatuses: isPlainObject(parsed.missionStatuses)
+        ? { ...DEFAULT_SAVE.missionStatuses, ...(parsed.missionStatuses as Record<string, MissionStatus>) }
+        : { ...DEFAULT_SAVE.missionStatuses },
+      completedObjectives: isPlainObject(parsed.completedObjectives)
+        ? (parsed.completedObjectives as Record<string, string[]>)
+        : {},
       discoveredLandmarks: Array.isArray(parsed.discoveredLandmarks)
         ? Array.from(new Set(parsed.discoveredLandmarks.filter((v) => typeof v === 'string')))
         : [],
@@ -64,9 +77,24 @@ function loadSave(): PersistedSaveV1 {
       awardedIds: Array.isArray(parsed.awardedIds)
         ? Array.from(new Set(parsed.awardedIds.filter((v) => typeof v === 'string')))
         : [],
-      raceBestMs:
-        parsed.raceBestMs && typeof parsed.raceBestMs === 'object' ? parsed.raceBestMs : {},
+      raceBestMs: isPlainObject(parsed.raceBestMs)
+        ? (parsed.raceBestMs as Record<string, number>)
+        : {},
+      raceBestPhysicsVersion: isPlainObject(parsed.raceBestPhysicsVersion)
+        ? (parsed.raceBestPhysicsVersion as Record<string, number>)
+        : {},
+      versionedRaceRecords: isPlainObject(parsed.versionedRaceRecords)
+        ? (parsed.versionedRaceRecords as Record<string, VersionedRaceRecord>)
+        : {},
     };
+  } catch {
+    return DEFAULT_SAVE;
+  }
+}
+
+function loadSave(): PersistedSaveV1 {
+  try {
+    return parseProgressionSave(localStorage.getItem(SAVE_KEY));
   } catch {
     return DEFAULT_SAVE;
   }
@@ -102,7 +130,9 @@ interface ProgressionState extends PersistedSaveV1 {
   activeMissionId: string;
   activeRace: ActiveRaceState | null;
   toast: MissionToast | null;
+  benchmarkIsolation: boolean;
 
+  setBenchmarkIsolation: (active: boolean) => void;
   toggleJournal: () => void;
   setJournalOpen: (open: boolean) => void;
   clearToast: () => void;
@@ -114,6 +144,22 @@ interface ProgressionState extends PersistedSaveV1 {
   updateRaceElapsed: (ms: number) => void;
   advanceRaceCheckpoint: () => void;
   cancelRace: () => void;
+  recordCompetitiveRaceResult: (params: {
+    raceId: string;
+    trackVersion: number;
+    vehicleKind: VehicleKind;
+    physicsVersion: number;
+    raceMode: RaceMode;
+    difficulty: RaceDifficulty;
+    elapsedMs: number;
+    rank: number;
+    firstCompletionXp: number;
+    firstWinXp: number;
+    categoryCompletionXp: number;
+    repeatCompletionXp: number;
+    categoryAwardKey: string;
+    achievementId?: string;
+  }) => { isNewBest: boolean; previousBestMs: number | null; xpEarned: number; rewardLabels: string[]; recordKey: string };
 
   handleGameEvent: (event: GameEvent) => void;
   resetAllProgress: () => void;
@@ -124,6 +170,7 @@ const initialLevel = computeLevel(initialSave.xp);
 let toastCounter = 0;
 
 function persist(s: ProgressionState): void {
+  if (s.benchmarkIsolation) return;
   writeSave({
     version: SAVE_VERSION,
     xp: s.xp,
@@ -133,6 +180,8 @@ function persist(s: ProgressionState): void {
     unlockedAchievements: s.unlockedAchievements,
     awardedIds: s.awardedIds,
     raceBestMs: s.raceBestMs,
+    raceBestPhysicsVersion: s.raceBestPhysicsVersion,
+    versionedRaceRecords: s.versionedRaceRecords,
   });
 }
 
@@ -144,7 +193,9 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
   activeMissionId: 'mission_first_day',
   activeRace: null,
   toast: null,
+  benchmarkIsolation: false,
 
+  setBenchmarkIsolation: (benchmarkIsolation) => set({ benchmarkIsolation }),
   toggleJournal: () => set((s) => ({ isJournalOpen: !s.isJournalOpen })),
   setJournalOpen: (isJournalOpen) => set({ isJournalOpen }),
   clearToast: () => set({ toast: null }),
@@ -183,6 +234,7 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
 
   advanceRaceCheckpoint: () => {
     const s = get();
+    if (s.benchmarkIsolation) return;
     const raceState = s.activeRace;
     if (!raceState || raceState.phase !== 'racing') return;
     const def = CAMPUS_RACES.find((r) => r.id === raceState.raceId);
@@ -193,8 +245,12 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       // Race completed!
       const elapsed = raceState.elapsedMs;
       const prevBest = s.raceBestMs[def.id];
-      const isNewBest = prevBest === undefined || elapsed < prevBest;
+      const prevVersion = s.raceBestPhysicsVersion[def.id] ?? 1;
+      const isNewBest = prevBest === undefined || elapsed < prevBest || prevVersion < RACE_PHYSICS_VERSION;
       const raceBestMs = isNewBest ? { ...s.raceBestMs, [def.id]: elapsed } : s.raceBestMs;
+      const raceBestPhysicsVersion = isNewBest
+        ? { ...s.raceBestPhysicsVersion, [def.id]: RACE_PHYSICS_VERSION }
+        : s.raceBestPhysicsVersion;
       const awardKey = `race_first_${def.id}`;
       let xp = s.xp;
       const awardedIds = [...s.awardedIds];
@@ -214,6 +270,7 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       set({
         activeRace: null,
         raceBestMs,
+        raceBestPhysicsVersion,
         xp,
         level: lvl.level,
         progressPct: lvl.progressPct,
@@ -236,8 +293,104 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
 
   cancelRace: () => set({ activeRace: null }),
 
+  recordCompetitiveRaceResult: (params) => {
+    const s = get();
+    const recordKey = makeVersionedRecordKey({
+      raceId: params.raceId,
+      trackVersion: params.trackVersion,
+      vehicleKind: params.vehicleKind,
+      physicsVersion: params.physicsVersion,
+      raceMode: params.raceMode,
+      difficulty: params.difficulty,
+    });
+    const existing = s.versionedRaceRecords[recordKey];
+    const previousBestMs = existing?.bestMs ?? null;
+    const isNewBest = previousBestMs === null || params.elapsedMs < previousBestMs;
+
+    // Under benchmark isolation, compute preview result without mutating state or localStorage
+    if (s.benchmarkIsolation) {
+      return {
+        isNewBest: false,
+        previousBestMs,
+        xpEarned: 0,
+        rewardLabels: ['Benchmark isolated — no XP/record saved'],
+        recordKey,
+      };
+    }
+
+    let xpEarned = 0;
+    const rewardLabels: string[] = [];
+    const awardedIds = [...s.awardedIds];
+    const unlockedAchievements = [...s.unlockedAchievements];
+
+    const firstKey = `comp_first_${params.raceId}`;
+    if (!awardedIds.includes(firstKey)) {
+      awardedIds.push(firstKey);
+      xpEarned += params.firstCompletionXp;
+      rewardLabels.push(`First Finish +${params.firstCompletionXp} XP`);
+    } else if (params.repeatCompletionXp > 0) {
+      xpEarned += params.repeatCompletionXp;
+      rewardLabels.push(`Finish Bonus +${params.repeatCompletionXp} XP`);
+    }
+
+    if (!awardedIds.includes(params.categoryAwardKey)) {
+      awardedIds.push(params.categoryAwardKey);
+      xpEarned += params.categoryCompletionXp;
+      rewardLabels.push(`${params.vehicleKind.toUpperCase()} Debut +${params.categoryCompletionXp} XP`);
+    }
+
+    const firstWinKey = `comp_win_${params.raceId}`;
+    if (params.rank === 1 && !awardedIds.includes(firstWinKey)) {
+      awardedIds.push(firstWinKey);
+      xpEarned += params.firstWinXp;
+      rewardLabels.push(`First Victory +${params.firstWinXp} XP`);
+    }
+
+    if (params.achievementId && !unlockedAchievements.includes(params.achievementId)) {
+      unlockedAchievements.push(params.achievementId);
+      const ach = ACHIEVEMENTS.find((a) => a.id === params.achievementId);
+      if (ach) {
+        xpEarned += ach.xpBonus;
+        rewardLabels.push(`${ach.title} +${ach.xpBonus} XP`);
+      }
+    }
+
+    const nextRecords = isNewBest
+      ? {
+          ...s.versionedRaceRecords,
+          [recordKey]: {
+            key: recordKey,
+            raceId: params.raceId,
+            trackVersion: params.trackVersion,
+            vehicleKind: params.vehicleKind,
+            physicsVersion: params.physicsVersion,
+            raceMode: params.raceMode,
+            difficulty: params.difficulty,
+            bestMs: params.elapsedMs,
+            updatedAtIso: new Date().toISOString(),
+          },
+        }
+      : s.versionedRaceRecords;
+
+    const xp = s.xp + xpEarned;
+    const lvl = computeLevel(xp);
+
+    set({
+      xp,
+      level: lvl.level,
+      progressPct: lvl.progressPct,
+      awardedIds,
+      unlockedAchievements,
+      versionedRaceRecords: nextRecords,
+    });
+    persist(get());
+
+    return { isNewBest, previousBestMs, xpEarned, rewardLabels, recordKey };
+  },
+
   handleGameEvent: (event) => {
     const state = get();
+    if (state.benchmarkIsolation) return;
     let changed = false;
     let xp = state.xp;
     const discoveredLandmarks = [...state.discoveredLandmarks];
@@ -375,6 +528,8 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
       unlockedAchievements: [],
       awardedIds: [],
       raceBestMs: {},
+      raceBestPhysicsVersion: {},
+      versionedRaceRecords: {},
     };
     writeSave(fresh);
     set({

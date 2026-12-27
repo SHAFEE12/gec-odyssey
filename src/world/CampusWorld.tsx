@@ -9,6 +9,7 @@ import { InteriorLighting } from '../interiors/InteriorLighting';
 import { VehicleWorld } from '../vehicles/VehicleWorld';
 import { NpcWorld } from '../npc/NpcWorld';
 import { MissionRuntime } from '../missions/MissionRuntime';
+import { RaceWorld } from '../racing/RaceWorld';
 import { BadmintonCourtController } from '../sports/BadmintonCourtController';
 import { WeatherSystem } from './WeatherSystem';
 
@@ -29,6 +30,7 @@ export const CampusWorld: React.FC = () => {
       <VehicleWorld />
       <NpcWorld />
       <MissionRuntime />
+      <RaceWorld />
       <BadmintonCourtController />
       <WeatherSystem />
       <InteriorManager />

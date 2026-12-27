@@ -6,6 +6,7 @@ import { livePlayerTransform, useGameStore } from '../state/gameStore';
 import { resolvePlayerInterior } from '../interiors/interiorLayouts';
 import { CAMPUS_RACES, EXPLORATION_LANDMARKS } from './missionData';
 import { useProgressionStore } from './progressionStore';
+import { MonotonicRaceTimer } from './raceTimer';
 
 /**
  * Event-driven mission runtime:
@@ -23,7 +24,7 @@ export const MissionRuntime: React.FC = () => {
 
   const pollTimerRef = useRef(0);
   const lastRoomRef = useRef<string | null>(null);
-  const countdownAccumRef = useRef(0);
+  const raceTimerRef = useRef(new MonotonicRaceTimer());
   const prevRacePosRef = useRef<{ x: number; z: number } | null>(null);
   const ringRef = useRef<THREE.Mesh>(null);
   const toast = useProgressionStore((s) => s.toast);
@@ -48,6 +49,10 @@ export const MissionRuntime: React.FC = () => {
     const cz = az + abz * t;
     return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
   }
+
+  useEffect(() => {
+    raceTimerRef.current.setPaused(phase !== 'playing');
+  }, [phase]);
 
   useEffect(() => {
     if (!toast) return;
@@ -86,23 +91,21 @@ export const MissionRuntime: React.FC = () => {
       }
     }
 
-    // 2. Race countdown, timer & sequential checkpoint detection
+    // 2. Monotonic, frame-rate-independent race countdown, timer & sequential checkpoint detection
     const race = useProgressionStore.getState().activeRace;
+    const timerResult = raceTimerRef.current.sync(race, true);
     if (race) {
       const def = CAMPUS_RACES.find((r) => r.id === race.raceId);
       if (def) {
-        if (race.phase === 'countdown') {
-          countdownAccumRef.current += dt;
-          if (countdownAccumRef.current >= 1.0) {
-            countdownAccumRef.current = 0;
-            if (race.countdownSec <= 1) {
-              beginRaceTimer();
-            } else {
-              tickRaceCountdown(race.countdownSec - 1);
-            }
+        if (timerResult.action === 'countdown') {
+          if (timerResult.countdownSec !== race.countdownSec) {
+            tickRaceCountdown(timerResult.countdownSec);
           }
-        } else {
-          updateRaceElapsed(race.elapsedMs + dt * 1000);
+        } else if (timerResult.action === 'begin_racing' || timerResult.action === 'racing') {
+          if (timerResult.action === 'begin_racing') {
+            beginRaceTimer();
+          }
+          updateRaceElapsed(timerResult.elapsedMs);
           const cp = def.checkpoints[race.checkpointIndex];
           if (cp) {
             const prev = prevRacePosRef.current ?? { x, z };
@@ -130,19 +133,25 @@ export const MissionRuntime: React.FC = () => {
 
   return (
     <group name="mission-runtime-markers">
-      {/* Start Line Ring for Ring Road Time Trial when no race is active */}
+      {/* Subtle holographic ground marker for Ring Road Time Trial start */}
       {!activeRace && (
-        <mesh position={[startRace.startPos[0], 1.2, startRace.startPos[2]]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[3.2, 0.14, 8, 24]} />
-          <meshStandardMaterial color="#f59e0b" emissive="#d97706" emissiveIntensity={1.1} />
-        </mesh>
+        <group position={[startRace.startPos[0], 0.055, startRace.startPos[2]]}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[2.1, 2.32, 36]} />
+            <meshBasicMaterial color="#f59e0b" transparent opacity={0.72} side={2} />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
+            <ringGeometry args={[1.4, 1.5, 36]} />
+            <meshBasicMaterial color="#fbbf24" transparent opacity={0.35} side={2} />
+          </mesh>
+        </group>
       )}
 
-      {/* Active Sequential Checkpoint Ring */}
+      {/* Active Sequential Checkpoint Gate Ring */}
       {activeCp && (
-        <mesh ref={ringRef} position={[activeCp.x, 1.8, activeCp.z]}>
-          <torusGeometry args={[3.8, 0.22, 8, 24]} />
-          <meshStandardMaterial color="#22c55e" emissive="#16a34a" emissiveIntensity={1.4} />
+        <mesh ref={ringRef} position={[activeCp.x, 1.7, activeCp.z]}>
+          <torusGeometry args={[3.5, 0.11, 8, 32]} />
+          <meshStandardMaterial color="#22c55e" emissive="#16a34a" emissiveIntensity={1.5} transparent opacity={0.85} />
         </mesh>
       )}
     </group>

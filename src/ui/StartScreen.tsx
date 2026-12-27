@@ -1,200 +1,96 @@
-import React, { useState } from 'react';
-import { GraphicsQuality, WeatherMode, useGameStore } from '../state/gameStore';
+import React, { useEffect, useState } from 'react';
+import { useGameStore } from '../state/gameStore';
 import { useCharacterStore } from '../character/characterStore';
+import { SettingsModal } from './SettingsModal';
+import { CreditsModal } from './CreditsModal';
 
-const ALPHA_FEEDBACK_TEMPLATE = `GEC-ODYSSEY v0.1.0-alpha Feedback
-1. Device & Browser (e.g., Windows 11, RTX 2050, Chrome):
-2. Graphics Preset (LOW / MEDIUM / HIGH / ULTRA):
-3. Loading Experience (Smooth / Slow / Errors):
-4. Gameplay Smoothness / FPS feel:
-5. Campus Recognition (Exterior / Buildings):
-6. Character Controls & Animations:
-7. Vehicle Controls (Motorcycle / Bicycle / Car):
-8. Bugs Encountered:
-9. Enjoyment Rating (1-5):
-10. Suggested Improvements:`;
+type MenuActionId = 'play' | 'character' | 'settings' | 'credits';
+
+const MENU_ITEMS: { id: MenuActionId; label: string }[] = [
+  { id: 'play', label: 'Play' },
+  { id: 'character', label: 'Character' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'credits', label: 'Credits' },
+];
 
 export const StartScreen: React.FC = () => {
   const startGame = useGameStore((s) => s.startGame);
-  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const setGraphicsQuality = useGameStore((s) => s.setGraphicsQuality);
-  const weatherMode = useGameStore((s) => s.weatherMode);
-  const setWeatherMode = useGameStore((s) => s.setWeatherMode);
-  const isFullscreen = useGameStore((s) => s.isFullscreen);
-  const setFullscreen = useGameStore((s) => s.setFullscreen);
   const openCustomizer = useCharacterStore((s) => s.openCustomizer);
-  const displayName = useCharacterStore((s) => s.appearance.displayName);
-  const [showAlphaInfo, setShowAlphaInfo] = useState(false);
-  const [copiedFeedback, setCopiedFeedback] = useState(false);
-  const feedbackUrl = import.meta.env.VITE_FEEDBACK_URL as string | undefined;
+  const isCustomizerOpen = useCharacterStore((s) => s.isCustomizerOpen);
 
-  const handleCopyFeedback = async () => {
-    try {
-      await navigator.clipboard.writeText(ALPHA_FEEDBACK_TEMPLATE);
-      setCopiedFeedback(true);
-      window.setTimeout(() => setCopiedFeedback(false), 2500);
-    } catch {
-      // Clipboard denied
-    }
+  const [focusedIndex, setFocusedIndex] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const [backdropReady, setBackdropReady] = useState(false);
+
+  const activate = (id: MenuActionId) => {
+    if (id === 'play') startGame();
+    else if (id === 'character') openCustomizer();
+    else if (id === 'settings') setSettingsOpen(true);
+    else if (id === 'credits') setCreditsOpen(true);
   };
 
-  const toggleFullscreen = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        setFullscreen(true);
-      } else {
-        await document.exitFullscreen();
-        setFullscreen(false);
+  useEffect(() => {
+    if (settingsOpen || creditsOpen || isCustomizerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        setFocusedIndex((i) => (i + 1) % MENU_ITEMS.length);
+      } else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+        e.preventDefault();
+        setFocusedIndex((i) => (i - 1 + MENU_ITEMS.length) % MENU_ITEMS.length);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        activate(MENU_ITEMS[focusedIndex].id);
       }
-    } catch {
-      // Ignore fullscreen denial
-    }
-  };
-
-  const qualities: GraphicsQuality[] = ['low', 'medium', 'high', 'ultra'];
-  const weathers: WeatherMode[] = ['clear', 'cloudy', 'foggy', 'rain'];
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   return (
-    <div className="game-screen start-screen">
-      <div className="start-vignette" />
-      <div className="start-content">
-        <div className="game-badge">ALPHA v0.1.0-alpha • OPEN-WORLD CAMPUS</div>
-        <h1 className="game-title">
-          GEC<span>-ODYSSEY</span>
-        </h1>
-        <p className="game-subtitle">
-          GOVERNMENT ENGINEERING COLLEGE, SHEIKHPURA • BIHAR
-        </p>
+    <div className="game-screen menu-screen">
+      {/* Lightweight scenic campus backdrop (cached still image; fallback twilight atmosphere) */}
+      <img
+        src="/assets/images/campus_backdrop.jpg"
+        alt=""
+        aria-hidden="true"
+        className={`menu-backdrop ${backdropReady ? 'ready' : ''}`}
+        onLoad={() => setBackdropReady(true)}
+        onError={() => setBackdropReady(false)}
+      />
+      <div className="menu-scrim" />
 
-        <div className="start-actions">
-          <button className="btn-primary" onClick={startGame}>
-            ENTER CAMPUS
-          </button>
-
-          <button className="btn-secondary" onClick={openCustomizer}>
-            CUSTOMIZE CHARACTER ({displayName.toUpperCase()})
-          </button>
-
-          <div className="quality-row">
-            <span className="label-muted">GRAPHICS</span>
-            <div className="segmented">
-              {qualities.map((q) => (
-                <button
-                  key={q}
-                  className={`seg-btn ${graphicsQuality === q ? 'active' : ''}`}
-                  onClick={() => setGraphicsQuality(q)}
-                >
-                  {q.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="quality-row">
-            <span className="label-muted">WEATHER</span>
-            <div className="segmented">
-              {weathers.map((w) => (
-                <button
-                  key={w}
-                  className={`seg-btn ${weatherMode === w ? 'active' : ''}`}
-                  onClick={() => setWeatherMode(w)}
-                >
-                  {w.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn-ghost" onClick={toggleFullscreen}>
-              {isFullscreen ? 'EXIT FULLSCREEN' : 'FULLSCREEN MODE'}
-            </button>
-            <button className="btn-ghost" onClick={() => setShowAlphaInfo(true)}>
-              ALPHA INFO & FEEDBACK
-            </button>
-          </div>
+      <aside className="menu-rail" aria-label="Main navigation">
+        <div className="brand-lockup">
+          <span className="brand-kicker">GEC</span>
+          <h1 className="brand-wordmark">ODYSSEY</h1>
+          <span className="brand-location">SHEIKHPURA</span>
         </div>
 
-        <div className="controls-strip">
-          <span><b>WASD</b> Move</span>
-          <span><b>SHIFT</b> Sprint</span>
-          <span><b>SPACE</b> Jump</span>
-          <span><b>MOUSE</b> Camera</span>
-          <span><b>R</b> Respawn</span>
-          <span><b>ESC</b> Pause</span>
-        </div>
+        <div className="brand-rule" />
 
-        <p style={{ marginTop: 10, fontSize: 11, color: '#94a3b8', maxWidth: 520, marginInline: 'auto' }}>
-          Independent student-created project (no official college affiliation claimed) • Desktop
-          keyboard &amp; mouse recommended • Campus buildings &amp; interiors are provisional.
-        </p>
-      </div>
-
-      {showAlphaInfo && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 50,
-            background: 'rgba(2, 6, 23, 0.84)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-        >
-          <div
-            className="pause-panel"
-            style={{ maxWidth: 560, width: '100%', textAlign: 'left', maxHeight: '88vh', overflowY: 'auto' }}
-          >
-            <div className="game-badge">GEC-ODYSSEY v0.1.0-alpha</div>
-            <h2 className="pause-title" style={{ marginBottom: 8 }}>
-              Alpha Release Information
-            </h2>
-            <p style={{ fontSize: 13, color: '#cbd5e1', lineHeight: 1.5, marginBottom: 10 }}>
-              GEC-ODYSSEY is an <b>independent student-created</b> 3D campus exploration game
-              inspired by Government Engineering College Sheikhpura, Bihar. No official
-              institutional affiliation is claimed.
-            </p>
-            <p style={{ fontSize: 12.5, color: '#94a3b8', lineHeight: 1.5, marginBottom: 10 }}>
-              <b>Provisional Geometry:</b> Exterior layout is guided by campus photos; building
-              interiors and props are provisional approximations until verified measurements are
-              integrated.
-            </p>
-            <p style={{ fontSize: 12.5, color: '#94a3b8', lineHeight: 1.5, marginBottom: 10 }}>
-              <b>Recommended Setup &amp; Known Limitations:</b> Desktop browser (WebGL 2.0) with
-              keyboard &amp; mouse. Mobile touch controls, multiplayer, and cloud saves are not
-              included in this alpha. Progress is saved locally in browser <code>localStorage</code>.
-            </p>
-            <p style={{ fontSize: 12.5, color: '#94a3b8', lineHeight: 1.5, marginBottom: 14 }}>
-              <b>Credits &amp; Licenses:</b> Procedural 3D geometry, PBR micro-textures &amp; Web
-              Audio SFX; powered by React, Three.js, React Three Fiber, Drei, Rapier Physics, and
-              Zustand (MIT / Apache-2.0).
-            </p>
-
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn-primary" onClick={handleCopyFeedback}>
-                {copiedFeedback ? 'FEEDBACK TEMPLATE COPIED' : 'COPY FEEDBACK TEMPLATE'}
+        <nav className="menu-nav">
+          {MENU_ITEMS.map((item, idx) => {
+            const active = idx === focusedIndex;
+            return (
+              <button
+                key={item.id}
+                className={`menu-item ${active ? 'active' : ''}`}
+                onMouseEnter={() => setFocusedIndex(idx)}
+                onFocus={() => setFocusedIndex(idx)}
+                onClick={() => activate(item.id)}
+              >
+                <span className="menu-indicator" aria-hidden="true" />
+                <span>{item.label}</span>
               </button>
-              {feedbackUrl && (
-                <a
-                  className="btn-secondary"
-                  href={feedbackUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
-                >
-                  OPEN FEEDBACK FORM
-                </a>
-              )}
-              <button className="btn-ghost" onClick={() => setShowAlphaInfo(false)}>
-                CLOSE
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            );
+          })}
+        </nav>
+      </aside>
+
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <CreditsModal open={creditsOpen} onClose={() => setCreditsOpen(false)} />
     </div>
   );
 };

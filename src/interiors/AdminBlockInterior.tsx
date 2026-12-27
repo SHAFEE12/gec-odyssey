@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { assetManager } from '../assets/assetManager';
+import { campusMaterials } from '../assets/campusMaterials';
 import {
   FLOOR_HEIGHT,
   SLAB_THICKNESS,
@@ -59,8 +60,117 @@ const InstancedCeilingLights: React.FC = () => {
 const CREAM = '#e7dfd0';
 const TERRACOTTA = '#a96248';
 const MAROON = '#7d2621';
-const BLUE_GLASS = '#3474a8';
-const WINDOW_DARK = '#1e2730';
+
+const FRONT_PILLAR_XS = [-33, -27, -21, -15, -9, 9, 15, 21, 27, 33];
+const FRONT_WIN_XS = [-30, -24, -18, -12, 12, 18, 24, 30];
+const FRONT_WIN_YS = [2.4, 5.8, 9.2];
+const FRONT_WIN_COORDS = FRONT_WIN_XS.flatMap((x) => FRONT_WIN_YS.map((y) => [x, y] as const));
+
+/**
+ * Instanced front facade windows + pillars (renders all 24 recessed windows &
+ * sunshades in 6 draw calls instead of 154 individual meshes).
+ */
+const AdminFrontFacadeInstanced: React.FC = () => {
+  const pillarRef = useRef<THREE.InstancedMesh>(null);
+  const frameRef = useRef<THREE.InstancedMesh>(null);
+  const glassRef = useRef<THREE.InstancedMesh>(null);
+  const mullionVRef = useRef<THREE.InstancedMesh>(null);
+  const chhajjaRef = useRef<THREE.InstancedMesh>(null);
+  const sillRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D();
+    if (pillarRef.current) {
+      FRONT_PILLAR_XS.forEach((x, i) => {
+        dummy.position.set(x, 6, 45.15);
+        dummy.updateMatrix();
+        pillarRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      pillarRef.current.instanceMatrix.needsUpdate = true;
+    }
+    FRONT_WIN_COORDS.forEach(([x, y], i) => {
+      if (frameRef.current) {
+        dummy.position.set(x, y, 45.04);
+        dummy.updateMatrix();
+        frameRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      if (glassRef.current) {
+        dummy.position.set(x, y, 45.11);
+        dummy.updateMatrix();
+        glassRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      if (mullionVRef.current) {
+        dummy.position.set(x, y, 45.13);
+        dummy.updateMatrix();
+        mullionVRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      if (chhajjaRef.current) {
+        dummy.position.set(x, y + 1.0, 45.28);
+        dummy.updateMatrix();
+        chhajjaRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      if (sillRef.current) {
+        dummy.position.set(x, y - 0.96, 45.14);
+        dummy.updateMatrix();
+        sillRef.current.setMatrixAt(i, dummy.matrix);
+      }
+    });
+    [frameRef, glassRef, mullionVRef, chhajjaRef, sillRef].forEach((r) => {
+      if (r.current) r.current.instanceMatrix.needsUpdate = true;
+    });
+  }, []);
+
+  return (
+    <group>
+      <instancedMesh
+        ref={pillarRef}
+        args={[undefined, undefined, FRONT_PILLAR_XS.length]}
+        material={campusMaterials.getTerracottaMaterial()}
+        castShadow
+        receiveShadow
+      >
+        <boxGeometry args={[0.9, 11.2, 0.45]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={frameRef}
+        args={[undefined, undefined, FRONT_WIN_COORDS.length]}
+        material={campusMaterials.getMetalMaterial()}
+      >
+        <boxGeometry args={[2.56, 1.82, 0.12]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={glassRef}
+        args={[undefined, undefined, FRONT_WIN_COORDS.length]}
+        material={campusMaterials.getGlassMaterial()}
+      >
+        <planeGeometry args={[2.32, 1.58]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={mullionVRef}
+        args={[undefined, undefined, FRONT_WIN_COORDS.length]}
+        material={campusMaterials.getMetalMaterial()}
+      >
+        <boxGeometry args={[0.08, 1.66, 0.06]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={chhajjaRef}
+        args={[undefined, undefined, FRONT_WIN_COORDS.length]}
+        material={campusMaterials.getWallCreamMaterial()}
+        castShadow
+        receiveShadow
+      >
+        <boxGeometry args={[2.82, 0.14, 0.56]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={sillRef}
+        args={[undefined, undefined, FRONT_WIN_COORDS.length]}
+        material={campusMaterials.getWallCreamMaterial()}
+      >
+        <boxGeometry args={[2.72, 0.12, 0.26]} />
+      </instancedMesh>
+    </group>
+  );
+};
 
 interface AdminBlockInteriorProps {
   /** Proximity flag to mount heavy indoor furniture/props only when near the building */
@@ -100,14 +210,12 @@ export const AdminBlockInterior: React.FC<AdminBlockInteriorProps> = ({ detailsL
       {/* Upper Solid Cap / Roof (y: 8.4 -> 12.0) */}
       <RigidBody type="fixed" colliders={false}>
         <CuboidCollider args={[38, 1.8, 5]} position={[0, 10.2, 40]} />
-        <mesh position={[0, 10.2, 40]} castShadow receiveShadow>
+        <mesh position={[0, 10.2, 40]} castShadow receiveShadow material={campusMaterials.getWallCreamMaterial()}>
           <boxGeometry args={[76, 3.6, 10]} />
-          <meshStandardMaterial color={CREAM} roughness={0.85} />
         </mesh>
         {/* Top terracotta parapet trim */}
-        <mesh position={[0, 11.65, 40]}>
+        <mesh position={[0, 11.65, 40]} material={campusMaterials.getTerracottaMaterial()}>
           <boxGeometry args={[76.3, 0.7, 10.3]} />
-          <meshStandardMaterial color={TERRACOTTA} roughness={0.8} />
         </mesh>
         {/* Rooftop Solar Panels */}
         <mesh position={[-22, 12.45, 40]} rotation={[-0.18, 0, 0]}>
@@ -142,29 +250,31 @@ export const AdminBlockInterior: React.FC<AdminBlockInteriorProps> = ({ detailsL
       {/* Outer North Rear Wall (First Floor, y: 4.2 -> 8.4) */}
       <WallBox position={[0, f1BaseY + 2.1, 35.2]} size={[76, 4.2, 0.4]} color={CREAM} castShadow />
 
-      {/* Exterior Facade Accents (Preserves original GEC Sheikhpura look) */}
-      <mesh position={[0, 8.5, 45.06]}>
+      {/* Exterior Facade Accents (Plaster PBR, 3D Recessed Windows with Chhajja Sunshades & Reflective Glass) */}
+      <mesh position={[0, 8.5, 45.06]} material={campusMaterials.getGlassMaterial()}>
         <planeGeometry args={[5.5, 4.5]} />
-        <meshStandardMaterial color={BLUE_GLASS} roughness={0.2} metalness={0.5} />
+      </mesh>
+      {/* Atrium glass mullions */}
+      <mesh position={[0, 8.5, 45.1]} material={campusMaterials.getMetalMaterial()}>
+        <boxGeometry args={[5.7, 0.14, 0.12]} />
+      </mesh>
+      <mesh position={[0, 8.5, 45.1]} material={campusMaterials.getMetalMaterial()}>
+        <boxGeometry args={[0.14, 4.6, 0.12]} />
       </mesh>
       <mesh position={[0, 11.4, 45.12]}>
         <planeGeometry args={[18, 1.8]} />
         <meshStandardMaterial map={mainSignTex} roughness={0.5} />
       </mesh>
-      {[-33, -27, -21, -15, -9, 9, 15, 21, 27, 33].map((x) => (
-        <mesh key={`pil_${x}`} position={[x, 6, 45.15]}>
-          <boxGeometry args={[0.9, 11.2, 0.45]} />
-          <meshStandardMaterial color={TERRACOTTA} roughness={0.8} />
-        </mesh>
-      ))}
-      {[-30, -24, -18, -12, 12, 18, 24, 30].map((x) =>
-        [2.4, 5.8, 9.2].map((y) => (
-          <mesh key={`win_${x}_${y}`} position={[x, y, 45.06]}>
-            <planeGeometry args={[2.4, 1.7]} />
-            <meshStandardMaterial color={WINDOW_DARK} roughness={0.3} metalness={0.4} />
-          </mesh>
-        ))
-      )}
+      <AdminFrontFacadeInstanced />
+      {/* Ground plinth band across South Front Facade */}
+      <mesh position={[-21.2, 0.42, 45.04]} receiveShadow>
+        <boxGeometry args={[34, 0.84, 0.22]} />
+        <meshStandardMaterial color="#3c3e42" roughness={0.9} />
+      </mesh>
+      <mesh position={[21.2, 0.42, 45.04]} receiveShadow>
+        <boxGeometry args={[34, 0.84, 0.22]} />
+        <meshStandardMaterial color="#3c3e42" roughness={0.9} />
+      </mesh>
 
       {/* Maroon "ADMINISTRATIVE BLOCK" Portico Canopy */}
       <RigidBody type="fixed" colliders={false}>
