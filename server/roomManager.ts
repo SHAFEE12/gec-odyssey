@@ -8,6 +8,7 @@ import { RoomParticipantSummary } from '../shared/multiplayer/types';
 import { PlayerManager, ServerPlayerEntity } from './playerManager';
 import { SessionManager } from './sessionManager';
 import { RoomWorldState, WorldStateManager } from './worldStateManager';
+import { CoopStoryManager } from './coopStoryManager';
 
 export interface GameRoom {
   roomId: string;
@@ -32,6 +33,7 @@ export class RoomManager {
   public readonly players: PlayerManager;
   public readonly sessions: SessionManager;
   public readonly worlds: WorldStateManager;
+  public readonly coopStory: CoopStoryManager;
 
   constructor(params?: {
     maxPlayersPerRoom?: number;
@@ -44,6 +46,7 @@ export class RoomManager {
     this.players = new PlayerManager();
     this.sessions = new SessionManager(this.reconnectGraceMs);
     this.worlds = new WorldStateManager();
+    this.coopStory = new CoopStoryManager();
   }
 
   public getRoomCount(): number {

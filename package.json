@@ -4,6 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "combat:import": "tsx scripts/import-combat.ts",
+    "social:import": "tsx scripts/import-social-animations.ts",
+    "test": "node scripts/run-tests.mjs",
+    "test:combat": "node --import tsx --test tests/combat*.test.ts",
     "dev": "vite",
     "dev:server": "tsx server/index.ts",
     "dev:mp": "node scripts/dev-multiplayer.mjs",

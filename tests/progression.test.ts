@@ -33,6 +33,12 @@ console.log('PASS: Level thresholds');
 
 // 2. Story mission "The First Day" — out-of-order rejection + full completion + duplicate prevention
 useProgressionStore.getState().resetAllProgress();
+assert.equal(useProgressionStore.getState().awardCombatMilestone('training'), true);
+const firstCombatXp = useProgressionStore.getState().xp;
+assert.equal(useProgressionStore.getState().awardCombatMilestone('training'), false);
+assert.equal(useProgressionStore.getState().xp, firstCombatXp);
+assert.ok(storage.get('gec_odyssey_save_v1')?.includes('combat_training'));
+useProgressionStore.getState().resetAllProgress();
 
 // Out-of-order event (obj 3 before obj 1 & 2) must NOT advance sequential mission
 gameEvents.emit('ROOM_ENTERED', 'admin_office');

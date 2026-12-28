@@ -18,6 +18,7 @@ import {
 import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
 import { RoomParticipantSummary } from '../../shared/multiplayer/types';
 import { liveMultiplayerRuntime, useMultiplayerStore } from './multiplayerStore';
+import { useCombatNetwork } from './combatNetworkStore';
 
 const FULL_AVATAR_LOD_M = 75;
 const CULL_DISTANCE_M = 155;
@@ -295,6 +296,7 @@ const RemoteFriendEntity: React.FC<{
 });
 
 export const RemotePlayerRenderer: React.FC = () => {
+  const fight = useCombatNetwork(s => s.snapshot);
   const mode = useMultiplayerStore((s) => s.mode);
   const localPlayerId = useMultiplayerStore((s) => s.localPlayerId);
   const participants = useMultiplayerStore((s) => s.participants);
@@ -303,7 +305,8 @@ export const RemotePlayerRenderer: React.FC = () => {
   if (mode !== 'multiplayer') return null;
 
   const useGltfAvatar = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
-  const remotes = participants.filter((p) => p.playerId !== localPlayerId);
+  const remotes = participants.filter((p) => p.playerId !== localPlayerId &&
+    !(fight && fight.phase !== 'invited' && fight.fighters.some(f => f.id === p.playerId)));
 
   return (
     <group name="multiplayer-remote-players">

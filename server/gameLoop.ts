@@ -130,6 +130,7 @@ export class AuthoritativeGameLoop {
       trafficFullSync: true,
       traffic: this.roomManager.worlds.traffic.collectDeltaSnapshot(room.world.trafficSim, true),
       raceState: this.roomManager.worlds.races.getSnapshot(room.world.race),
+      coopStory: room.world.coopStory,
       ackSeqs,
       corrections: {},
       players,
@@ -171,6 +172,9 @@ export class AuthoritativeGameLoop {
         playerRefsScratch,
         room.players.values()
       );
+      if (this.roomManager.coopStory.step(room)) {
+        this.broadcastToRoom(room.roomId, SERVER_EVENTS.COOP_STORY_STATE, room.world.coopStory);
+      }
       totalNpcMs += stepRes.npcMs;
       totalVehicleMs += stepRes.vehicleMs;
       totalTrafficMs += stepRes.trafficMs;
@@ -325,6 +329,7 @@ export class AuthoritativeGameLoop {
                 }
               : {}),
             ...(raceSnapshot !== undefined ? { raceState: raceSnapshot } : {}),
+            ...(room.world.coopStory.active ? { coopStory: room.world.coopStory } : {}),
             ackSeqs,
             corrections,
             players,
@@ -388,6 +393,7 @@ export class AuthoritativeGameLoop {
                   }
                 : {}),
               ...(raceSnapshot !== undefined ? { raceState: raceSnapshot } : {}),
+              ...(room.world.coopStory.active ? { coopStory: room.world.coopStory } : {}),
               ackSeqs,
               corrections,
               players,

@@ -162,6 +162,8 @@ interface ProgressionState extends PersistedSaveV1 {
   setJournalOpen: (open: boolean) => void;
   clearToast: () => void;
   pushToast: (kind: MissionToast['kind'], title: string, subtitle: string) => void;
+  awardCombatMilestone: (id: 'training' | 'victory' | 'defense' | 'multiplayer' | 'championship') => boolean;
+  awardStoryXp: (rewardId: string, amount: number, title?: string) => boolean;
 
   startRace: (raceId: string) => void;
   tickRaceCountdown: (sec: number) => void;
@@ -242,6 +244,40 @@ export const useProgressionStore = create<ProgressionState>((set, get) => ({
   pushToast: (kind, title, subtitle) => {
     toastCounter += 1;
     set({ toast: { id: toastCounter, kind, title, subtitle } });
+  },
+  awardCombatMilestone: id => {
+    const key = `combat_${id}`;
+    const s = get();
+    if (s.benchmarkIsolation || s.awardedIds.includes(key)) return false;
+    const rewards = { training: 50, victory: 100, defense: 40, multiplayer: 75, championship: 250 };
+    const labels = { training: 'First training', victory: 'First victory', defense: 'First defense',
+      multiplayer: 'First multiplayer match', championship: 'Campus champion' };
+    const xp = s.xp + rewards[id], lvl = computeLevel(xp);
+    set({ xp, level: lvl.level, progressPct: lvl.progressPct,
+      awardedIds: [...s.awardedIds, key], unlockedAchievements: [...s.unlockedAchievements, key] });
+    persist(get());
+    get().pushToast('achievement', labels[id], `+${rewards[id]} XP`);
+    return true;
+  },
+  awardStoryXp: (rewardId, amount, title) => {
+    const key = `story_${rewardId}`;
+    const s = get();
+    if (s.benchmarkIsolation || !Number.isFinite(amount) || amount <= 0 || s.awardedIds.includes(key)) {
+      return false;
+    }
+    const xp = s.xp + Math.round(amount);
+    const lvl = computeLevel(xp);
+    set({
+      xp,
+      level: lvl.level,
+      progressPct: lvl.progressPct,
+      awardedIds: [...s.awardedIds, key],
+    });
+    persist(get());
+    if (title) {
+      get().pushToast('objective', title, `+${Math.round(amount)} XP`);
+    }
+    return true;
   },
 
   startRace: (raceId) =>

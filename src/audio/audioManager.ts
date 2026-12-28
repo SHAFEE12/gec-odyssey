@@ -7,12 +7,15 @@ import {
   getFootstepAcoustics,
   SoundEventDeduplicator,
 } from './spatialAudio';
+import { loadOptionalAudioBuffer } from './audioAssetRegistry';
+import type { VoiceLipSyncSample } from '../character/facialAnimationDriver';
 
 class AudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private ambienceGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private ambienceStarted = false;
   private birdTimer: number | null = null;
@@ -20,6 +23,7 @@ class AudioManager {
   private masterVol = 0.7;
   private sfxVol = 0.85;
   private ambienceVol = 0.6;
+  private musicVol = 0.55;
   private muted = false;
   private voiceDucking = false;
   private active = false;
@@ -49,6 +53,28 @@ class AudioManager {
   private lastBrakeScreechMs = 0;
   private lastCycleClickMs = 0;
   private lastGear = 0;
+  private dialogueVol = 0.9;
+  private storyMood: 'normal' | 'suspense' | 'emotional' | 'combat' = 'normal';
+  private storyPadOscA: OscillatorNode | null = null;
+  private storyPadOscB: OscillatorNode | null = null;
+  private storyPadFilter: BiquadFilterNode | null = null;
+  private storyPadGain: GainNode | null = null;
+  private activeVoiceSource: AudioBufferSourceNode | null = null;
+  private voiceAnalyser: AnalyserNode | null = null;
+  private voiceFreqBins: Uint8Array | null = null;
+  private readonly voiceLipSyncResult: VoiceLipSyncSample = {
+    active: false,
+    amplitude: 0,
+    openness: 0,
+    rounded: 0,
+    spread: 0,
+  };
+  private decodedBufferCache = new Map<string, AudioBuffer>();
+  private pendingBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private activeMusicTrack: 'none' | 'menu' | 'exploration' | 'racing' = 'none';
+  private activeMusicSource: AudioBufferSourceNode | null = null;
+  private activeMusicGain: GainNode | null = null;
+  private campusAmbienceSource: AudioBufferSourceNode | null = null;
 
   public unlockAndStart(): void {
     try {
@@ -60,9 +86,11 @@ class AudioManager {
         this.masterGain = this.ctx.createGain();
         this.sfxGain = this.ctx.createGain();
         this.ambienceGain = this.ctx.createGain();
+        this.musicGain = this.ctx.createGain();
 
         this.sfxGain.connect(this.masterGain);
         this.ambienceGain.connect(this.masterGain);
+        this.musicGain.connect(this.masterGain);
         this.masterGain.connect(this.ctx.destination);
 
         this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.0);
@@ -85,9 +113,9 @@ class AudioManager {
     this.active = isPlaying;
     this.applyVolumes();
     if (this.ctx && this.ctx.state !== 'closed') {
-      if (isPlaying && this.ctx.state === 'suspended') {
+      if ((isPlaying || this.activeMusicTrack === 'menu') && this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
-      } else if (!isPlaying && this.ctx.state === 'running') {
+      } else if (!isPlaying && this.activeMusicTrack === 'none' && this.ctx.state === 'running') {
         this.ctx.suspend().catch(() => {});
       }
     }
@@ -154,11 +182,15 @@ class AudioManager {
     masterVolume: number;
     sfxVolume: number;
     ambienceVolume: number;
+    musicVolume?: number;
     isMuted: boolean;
   }): void {
     this.masterVol = settings.masterVolume;
     this.sfxVol = settings.sfxVolume;
     this.ambienceVol = settings.ambienceVolume;
+    if (typeof settings.musicVolume === 'number') {
+      this.musicVol = settings.musicVolume;
+    }
     this.muted = settings.isMuted;
     this.applyVolumes();
   }
@@ -666,6 +698,59 @@ class AudioManager {
     this.playTone(sec <= 1 ? 660 : 440, 0.14, 'triangle', 0.1);
   }
 
+  private combatVoices = 0;
+  private combatResumePending = false;
+  private combatPlayed = 0;
+  private combatSkipped = 0;
+  public getCombatAudioStatus(): { context: string; active: boolean; muted: boolean; played: number; skipped: number; sfxVolume: number } {
+    return { context: this.ctx?.state ?? 'missing', active: this.active, muted: this.muted,
+      played: this.combatPlayed, skipped: this.combatSkipped, sfxVolume: this.sfxVol };
+  }
+  /** Original non-musical noise effects. Reuses the noise buffer, SFX bus and voice ducking.
+   * Eight transient voices maximum; every node is disconnected on completion.
+   */
+  public playCombatEffect(kind: 'attack' | 'hit' | 'block' | 'parry' | 'dodge' | 'knockout' | 'recover'
+    | 'foot' | 'countdown' | 'round' | 'victory' | 'defeat', position: { x: number; y: number; z: number }, attack?: 'light' | 'heavy' | 'kick', local = false): void {
+    if (this.ctx?.state === 'suspended' && this.active) {
+      if (this.combatResumePending) { this.combatSkipped++; return; }
+      const context = this.ctx;
+      this.combatResumePending = true;
+      void context.resume().then(() => {
+        if (this.ctx === context && context.state === 'running') this.playCombatEffect(kind, position, attack, local);
+        else this.combatSkipped++;
+      }).catch(() => { this.combatSkipped++; }).finally(() => { this.combatResumePending = false; });
+      return;
+    }
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.active || this.muted
+      || this.ctx.state !== 'running' || this.combatVoices >= 8
+      || ![position.x, position.y, position.z].every(Number.isFinite)) { this.combatSkipped++; return; }
+    const now = this.ctx.currentTime;
+    const movement = kind === 'attack' || kind === 'dodge' || kind === 'foot';
+    const duration = kind === 'attack' && attack === 'kick' ? 0.22 : movement ? 0.14 : kind === 'hit' ? 0.16 : 0.2;
+    const src = this.ctx.createBufferSource(), filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain(), pan = this.ctx.createPanner();
+    src.buffer = this.noiseBuffer;
+    filter.type = 'bandpass'; filter.frequency.value = kind === 'attack' && attack === 'kick' ? 520 :
+      movement ? 1100 : kind === 'hit' ? 260 : kind === 'block' ? 700 : 500;
+    filter.Q.value = 0.5;
+    gain.gain.setValueAtTime(kind === 'attack' && attack === 'kick' ? 0.13 :
+      movement ? 0.075 : kind === 'hit' ? 0.16 : 0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 5; pan.rolloffFactor = 0.6; pan.maxDistance = 22;
+    pan.positionX.value = position.x; pan.positionY.value = position.y + 1; pan.positionZ.value = position.z;
+    src.connect(filter); filter.connect(gain);
+    if (local) gain.connect(this.sfxGain);
+    else { gain.connect(pan); pan.connect(this.sfxGain); }
+    this.combatVoices++;
+    this.combatPlayed++;
+    const ownerContext = this.ctx;
+    src.onended = () => {
+      src.disconnect(); filter.disconnect(); gain.disconnect(); pan.disconnect();
+      if (this.ctx === ownerContext) this.combatVoices = Math.max(0, this.combatVoices - 1);
+    };
+    src.start(now); src.stop(now + duration + 0.01);
+  }
+
   public playRaceGo(): void {
     if (!this.dedup.canPlay('race_go', 800)) return;
     this.playTone(880, 0.28, 'triangle', 0.14);
@@ -716,6 +801,144 @@ class AudioManager {
     notes.forEach((n, i) => this.playTone(n, 0.22, 'sine', 0.1, i * 0.12));
   }
 
+  public playPhoneRing(): void {
+    if (!this.dedup.canPlay('phone_ring', 1400)) return;
+    this.playTone(587.33, 0.14, 'sine', 0.085, 0);
+    this.playTone(783.99, 0.16, 'sine', 0.08, 0.16);
+    this.playTone(587.33, 0.14, 'sine', 0.075, 0.42);
+    this.playTone(783.99, 0.18, 'sine', 0.07, 0.58);
+  }
+
+  public playPhoneNotification(): void {
+    if (!this.dedup.canPlay('phone_notif', 500)) return;
+    this.playTone(698.46, 0.09, 'sine', 0.07, 0);
+    this.playTone(932.33, 0.14, 'sine', 0.065, 0.08);
+  }
+
+  public playUiConfirm(): void {
+    if (!this.dedup.canPlay('ui_confirm', 160)) return;
+    this.playTone(523.25, 0.07, 'triangle', 0.06, 0);
+  }
+
+  public setDialogueVolume(volume: number): void {
+    this.dialogueVol = Math.min(1, Math.max(0, volume));
+  }
+
+  public getDialogueVolume(): number {
+    return this.dialogueVol;
+  }
+
+  public async playVoiceOver(assetId?: string): Promise<boolean> {
+    if (!assetId || !this.ctx || !this.masterGain || this.muted || !this.active) return false;
+    if (this.activeVoiceSource) {
+      try {
+        this.activeVoiceSource.stop();
+      } catch {
+        // ignore already stopped source
+      }
+      this.activeVoiceSource = null;
+    }
+    const buf = await loadOptionalAudioBuffer(this.ctx, assetId);
+    if (!buf || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return false;
+    const src = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    gain.gain.value = this.dialogueVol * (this.voiceDucking ? 0.65 : 1);
+    src.buffer = buf;
+
+    if (!this.voiceAnalyser) {
+      this.voiceAnalyser = this.ctx.createAnalyser();
+      this.voiceAnalyser.fftSize = 128;
+      this.voiceAnalyser.smoothingTimeConstant = 0.45;
+      this.voiceFreqBins = new Uint8Array(this.voiceAnalyser.frequencyBinCount);
+    }
+
+    src.connect(gain);
+    gain.connect(this.voiceAnalyser);
+    this.voiceAnalyser.connect(this.masterGain);
+    src.onended = () => {
+      if (this.activeVoiceSource === src) this.activeVoiceSource = null;
+    };
+    this.activeVoiceSource = src;
+    src.start();
+    return true;
+  }
+
+  public sampleVoiceLipSync(): VoiceLipSyncSample {
+    const out = this.voiceLipSyncResult;
+    if (!this.activeVoiceSource || !this.voiceAnalyser || !this.voiceFreqBins) {
+      out.active = false;
+      out.amplitude = 0;
+      out.openness = 0;
+      out.rounded = 0;
+      out.spread = 0;
+      return out;
+    }
+
+    this.voiceAnalyser.getByteFrequencyData(this.voiceFreqBins);
+    const bins = this.voiceFreqBins;
+    const len = bins.length;
+    let lowSum = 0;
+    let midSum = 0;
+    let highSum = 0;
+    const lowEnd = Math.max(2, Math.floor(len * 0.25));
+    const midEnd = Math.max(lowEnd + 2, Math.floor(len * 0.6));
+    for (let i = 0; i < len; i++) {
+      const v = bins[i] / 255;
+      if (i < lowEnd) lowSum += v;
+      else if (i < midEnd) midSum += v;
+      else highSum += v;
+    }
+    const low = lowSum / lowEnd;
+    const mid = midSum / Math.max(1, midEnd - lowEnd);
+    const high = highSum / Math.max(1, len - midEnd);
+    const amp = Math.min(1, (low * 0.45 + mid * 0.45 + high * 0.25) * 1.45);
+
+    out.active = true;
+    out.amplitude = amp;
+    out.openness = Math.min(1, (low * 0.5 + mid * 0.7) * 1.35);
+    out.rounded = Math.min(1, low * 1.25);
+    out.spread = Math.min(1, (mid * 0.6 + high * 0.8) * 1.25);
+    return out;
+  }
+
+  public setStoryMood(mood: 'normal' | 'suspense' | 'emotional' | 'combat'): void {
+    this.storyMood = mood;
+    if (!this.ctx || !this.ambienceGain) return;
+    if (!this.storyPadOscA) {
+      const oscA = this.ctx.createOscillator();
+      const oscB = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      oscA.type = 'sine';
+      oscB.type = 'triangle';
+      filter.type = 'lowpass';
+      filter.frequency.value = 340;
+      gain.gain.value = 0.0001;
+      oscA.connect(filter);
+      oscB.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ambienceGain);
+      oscA.start();
+      oscB.start();
+      this.storyPadOscA = oscA;
+      this.storyPadOscB = oscB;
+      this.storyPadFilter = filter;
+      this.storyPadGain = gain;
+    }
+    const now = this.ctx.currentTime;
+    const presets = {
+      normal: { fA: 110, fB: 165, cutoff: 260, level: 0.0001 },
+      suspense: { fA: 73.42, fB: 109.5, cutoff: 310, level: 0.032 },
+      emotional: { fA: 130.81, fB: 196.0, cutoff: 420, level: 0.028 },
+      combat: { fA: 82.41, fB: 123.47, cutoff: 460, level: 0.036 },
+    } as const;
+    const cfg = presets[this.storyMood];
+    this.storyPadOscA?.frequency.setTargetAtTime(cfg.fA, now, 0.5);
+    this.storyPadOscB?.frequency.setTargetAtTime(cfg.fB, now, 0.5);
+    this.storyPadFilter?.frequency.setTargetAtTime(cfg.cutoff, now, 0.5);
+    this.storyPadGain?.gain.setTargetAtTime(cfg.level, now, 0.65);
+  }
+
   private playTone(
     freq: number,
     durationSec: number,
@@ -739,7 +962,111 @@ class AudioManager {
     osc.stop(start + durationSec + 0.02);
   }
 
+  public async setMusicTrack(
+    track: 'none' | 'menu' | 'exploration' | 'racing',
+    crossfadeSec = 1.2
+  ): Promise<void> {
+    if (this.activeMusicTrack === track) return;
+    this.activeMusicTrack = track;
+
+    if (!this.ctx || !this.musicGain) return;
+    if (this.ctx.state === 'suspended' && track !== 'none') {
+      this.ctx.resume().catch(() => {});
+    }
+
+    const now = this.ctx.currentTime;
+    const prevSource = this.activeMusicSource;
+    const prevGain = this.activeMusicGain;
+
+    if (prevSource && prevGain) {
+      prevGain.gain.cancelScheduledValues(now);
+      prevGain.gain.setValueAtTime(prevGain.gain.value, now);
+      prevGain.gain.linearRampToValueAtTime(0.0001, now + crossfadeSec);
+      const stopAt = now + crossfadeSec + 0.05;
+      try {
+        prevSource.stop(stopAt);
+      } catch {
+        // ignore already stopped
+      }
+      this.activeMusicSource = null;
+      this.activeMusicGain = null;
+    }
+
+    if (track === 'none') return;
+
+    const assetId =
+      track === 'menu'
+        ? 'music.main_theme'
+        : track === 'racing'
+          ? 'music.racing_theme'
+          : 'music.campus_exploration';
+
+    const buf = await this.getCachedAudioBuffer(assetId);
+    if (!buf || !this.ctx || !this.musicGain || this.activeMusicTrack !== track) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const bounds = this.trimSilentLoopEdges(buf);
+    src.loopStart = bounds.start;
+    src.loopEnd = bounds.end;
+
+    const trackGain = this.ctx.createGain();
+    const startTime = this.ctx.currentTime;
+    trackGain.gain.setValueAtTime(0.0001, startTime);
+    trackGain.gain.linearRampToValueAtTime(1.0, startTime + crossfadeSec);
+
+    src.connect(trackGain);
+    trackGain.connect(this.musicGain);
+    src.start(startTime, bounds.start);
+
+    this.activeMusicSource = src;
+    this.activeMusicGain = trackGain;
+  }
+
+  private async getCachedAudioBuffer(assetId: string): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    const cached = this.decodedBufferCache.get(assetId);
+    if (cached) return cached;
+    const pending = this.pendingBufferLoads.get(assetId);
+    if (pending) return pending;
+
+    const promise = loadOptionalAudioBuffer(this.ctx, assetId).then((buf) => {
+      this.pendingBufferLoads.delete(assetId);
+      if (buf) this.decodedBufferCache.set(assetId, buf);
+      return buf;
+    });
+    this.pendingBufferLoads.set(assetId, promise);
+    return promise;
+  }
+
+  private trimSilentLoopEdges(buf: AudioBuffer): { start: number; end: number } {
+    const ch = buf.getChannelData(0);
+    const sr = buf.sampleRate;
+    const maxScan = Math.min(Math.floor(sr * 0.35), Math.floor(ch.length * 0.25));
+    const threshold = 0.0025;
+    let startSample = 0;
+    for (let i = 0; i < maxScan; i++) {
+      if (Math.abs(ch[i]) > threshold) {
+        startSample = i;
+        break;
+      }
+    }
+    let endSample = ch.length;
+    for (let i = ch.length - 1; i >= ch.length - maxScan; i--) {
+      if (Math.abs(ch[i]) > threshold) {
+        endSample = i + 1;
+        break;
+      }
+    }
+    const start = startSample / sr;
+    const end = Math.max(start + 0.5, endSample / sr);
+    return { start, end };
+  }
+
   public dispose(): void {
+    this.combatResumePending = false;
+    this.combatVoices = 0;
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
@@ -765,6 +1092,26 @@ class AudioManager {
     this.rivalGain = null;
     this.trafficOsc = null;
     this.trafficGain = null;
+    this.storyPadOscA = null;
+    this.storyPadOscB = null;
+    this.storyPadFilter = null;
+    this.storyPadGain = null;
+    this.activeVoiceSource = null;
+    this.voiceAnalyser = null;
+    this.voiceFreqBins = null;
+    this.activeMusicSource = null;
+    this.activeMusicGain = null;
+    if (this.campusAmbienceSource) {
+      try {
+        this.campusAmbienceSource.stop();
+      } catch {
+        // ignore already stopped
+      }
+      this.campusAmbienceSource = null;
+    }
+    this.activeMusicTrack = 'none';
+    this.decodedBufferCache.clear();
+    this.pendingBufferLoads.clear();
     this.dedup.reset();
     this.ambienceStarted = false;
   }
@@ -788,9 +1135,11 @@ class AudioManager {
     const now = this.ctx.currentTime;
     const master = this.muted ? 0 : this.masterVol;
     const duckMul = this.voiceDucking ? 0.62 : 1;
+    const musicDuckMul = this.voiceDucking ? 0.35 : 1;
     this.masterGain.gain.setTargetAtTime(master, now, 0.05);
     this.sfxGain.gain.setTargetAtTime(this.sfxVol * duckMul, now, 0.08);
     this.ambienceGain.gain.setTargetAtTime((this.active ? this.ambienceVol : 0) * duckMul, now, 0.15);
+    this.musicGain?.gain.setTargetAtTime(this.musicVol * musicDuckMul, now, 0.18);
   }
 
   private startAmbience(): void {
@@ -847,6 +1196,25 @@ class AudioManager {
     this.scheduleNextBird();
     this.scheduleNextInsect();
     this.setEnvironmentContext({});
+
+    // Lazily load and crossfade recorded campus ambience MP3
+    void this.getCachedAudioBuffer('ambience.campus_morning').then((buf) => {
+      if (!buf || !this.ctx || !this.ambienceGain || !this.ambienceStarted) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const bounds = this.trimSilentLoopEdges(buf);
+      src.loopStart = bounds.start;
+      src.loopEnd = bounds.end;
+      const g = this.ctx.createGain();
+      const t = this.ctx.currentTime;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.55, t + 1.5);
+      src.connect(g);
+      g.connect(this.ambienceGain);
+      src.start(t, bounds.start);
+      this.campusAmbienceSource = src;
+    });
   }
 
   private scheduleNextBird(): void {

@@ -17,6 +17,7 @@ import { useBadmintonStore } from '../sports/badmintonStore';
 import { useCharacterStore } from '../character/characterStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
+import { useCombatNetwork } from '../multiplayer/combatNetworkStore';
 import {
   applyPoseToJoints,
   CharacterJointRefs,
@@ -33,6 +34,8 @@ import { CharacterAnimationState } from '../character/characterTypes';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { SupportedAnimState } from '../../shared/multiplayer/types';
+import { isStoryPlayerFrozen } from '../story/cinematicRuntime';
+import { useStoryStore } from '../story/storyStore';
 
 interface PlayerControllerProps {
   targetPositionRef: React.MutableRefObject<THREE.Vector3>;
@@ -282,6 +285,35 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
         speed: 0,
         zone: resolveCampusZone(target[0], target[2]),
       });
+      return;
+    }
+
+    // Story teleport (new story start, resume, checkpoint recovery)
+    const storyTeleport = useStoryStore.getState().pendingPlayerTeleport;
+    if (storyTeleport) {
+      useStoryStore.getState().clearPendingTeleport();
+      if (useGameStore.getState().playerMode === 'DRIVING' || useGameStore.getState().playerMode === 'PASSENGER') {
+        useGameStore.getState().exitVehicle(storyTeleport.position);
+      }
+      rb.setEnabled(true);
+      rb.setTranslation(
+        { x: storyTeleport.position[0], y: storyTeleport.position[1], z: storyTeleport.position[2] },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      characterYaw.current = storyTeleport.yaw;
+      livePlayerTransform.x = storyTeleport.position[0];
+      livePlayerTransform.y = storyTeleport.position[1];
+      livePlayerTransform.z = storyTeleport.position[2];
+      livePlayerTransform.yaw = storyTeleport.yaw;
+      targetPositionRef.current.set(...storyTeleport.position);
+      return;
+    }
+
+    // Freeze & hide player capsule mesh during active story cinematics or story combat
+    if (isStoryPlayerFrozen()) {
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      if (meshGroupRef.current) meshGroupRef.current.visible = false;
       return;
     }
 
@@ -619,6 +651,8 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   });
 
   const playerAvatarAsset = getCampusAsset('character.player.default');
+  const fight = useCombatNetwork(s => s.snapshot);
+  const localCombatId = useMultiplayerStore(s => s.localPlayerId);
   const proceduralFallback = <StylizedCharacterMesh appearance={appearance} joints={joints} />;
 
   return (
@@ -635,7 +669,8 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
       <group
         ref={meshGroupRef}
         position={[0, -0.82, 0]}
-        visible={playerMode !== 'DRIVING' && playerMode !== 'PASSENGER'}
+        visible={playerMode !== 'DRIVING' && playerMode !== 'PASSENGER' &&
+          !(fight && fight.phase !== 'invited' && fight.fighters.some(f => f.id === localCombatId))}
       >
         {playerAvatarAsset?.modelUrl ? (
           <AvatarGltfView

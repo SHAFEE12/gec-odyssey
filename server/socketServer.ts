@@ -51,6 +51,8 @@ import {
   validateVoiceSdp,
 } from '../shared/multiplayer/validation';
 import { CommsManager } from './commsManager';
+import { CombatManager } from './combatManager';
+import type { CombatInput } from '../shared/combat/engine';
 import { isOriginAllowed, ServerConfig } from './config';
 import { AuthoritativeGameLoop } from './gameLoop';
 import { RateLimiter } from './rateLimiter';
@@ -90,6 +92,7 @@ function buildJoinedPayload(
     vehicles: roomManager.worlds.vehicles.getSnapshot(room.world.vehicleSim),
     traffic: roomManager.worlds.traffic.getSnapshot(room.world.trafficSim),
     raceState: roomManager.worlds.races.getSnapshot(room.world.race),
+    coopStory: room.world.coopStory,
     participants: roomManager.getParticipantSummaries(room),
   };
 }
@@ -123,6 +126,14 @@ export function createMultiplayerSocketServer(
 
   const rateLimiter = new RateLimiter(config.maxMessagesPerSec, config.maxUpdatesPerSec);
   const commsManager = new CommsManager();
+  const combatManager = new CombatManager();
+  const combatTimer = setInterval(() => {
+    for (const room of roomManager.getAllRooms()) {
+      if (!combatManager.snapshot(room.roomId)) continue;
+      combatManager.step(room.roomId);
+      io.to(room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, combatManager.snapshot(room.roomId));
+    }
+  }, 50);
 
   const gameLoop = new AuthoritativeGameLoop({
     roomManager,
@@ -158,6 +169,46 @@ export function createMultiplayerSocketServer(
   });
 
   io.on('connection', (socket) => {
+    socket.on(CLIENT_EVENTS.COMBAT_CHALLENGE, (raw: { targetPlayerId?: string }) => {
+      if (!guardMessage(raw)) return;
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound || typeof raw?.targetPlayerId !== 'string') return;
+      const members = new Set([...bound.room.players.values()].filter(p => p.connectionStatus === 'connected'
+        && !p.vehicleId && !p.isSitting && !p.isPaused && !p.interiorBuildingId).map(p => p.playerId));
+      if (!combatManager.challenge(bound.room.roomId, bound.player.playerId, raw.targetPlayerId, members)) return;
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, combatManager.snapshot(bound.room.roomId));
+    });
+    socket.on(CLIENT_EVENTS.COMBAT_ACCEPT, () => {
+      const bound = roomManager.getBindingBySocket(socket.id);
+      const invitation = bound && combatManager.snapshot(bound.room.roomId);
+      if (!bound || !invitation || [invitation.challenger, invitation.challenged].some(id => {
+        const p = bound.room.players.get(id);
+        return !p || p.connectionStatus !== 'connected' || !!p.vehicleId || p.isSitting || !!p.interiorBuildingId;
+      })
+        || !combatManager.accept(bound.room.roomId, bound.player.playerId)) return;
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, combatManager.snapshot(bound.room.roomId));
+    });
+    socket.on(CLIENT_EVENTS.COMBAT_DECLINE, () => {
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound || !combatManager.decline(bound.room.roomId, bound.player.playerId)) return;
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, null);
+    });
+    socket.on(CLIENT_EVENTS.COMBAT_INPUT, (raw: CombatInput) => {
+      if (!guardMessage(raw, 512)) return;
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound) return;
+      combatManager.input(bound.room.roomId, bound.player.playerId, raw);
+    });
+    socket.on(CLIENT_EVENTS.COMBAT_CANCEL, () => {
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound || !combatManager.cancel(bound.room.roomId, bound.player.playerId)) return;
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, null);
+    });
+    socket.on(CLIENT_EVENTS.COMBAT_REMATCH, () => {
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound || !combatManager.rematch(bound.room.roomId, bound.player.playerId)) return;
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, combatManager.snapshot(bound.room.roomId));
+    });
     const guardMessage = (payload: unknown, maxBytes?: number): boolean => {
       if (!rateLimiter.checkPayloadSize(payload, maxBytes)) {
         emitError(socket, 'INVALID_PAYLOAD', 'Payload exceeds maximum message size');
@@ -320,6 +371,8 @@ export function createMultiplayerSocketServer(
 
     socket.on(CLIENT_EVENTS.ROOM_LEAVE, () => {
       const preBound = roomManager.getBindingBySocket(socket.id);
+      if (preBound) { combatManager.disconnect(preBound.room.roomId, preBound.player.playerId);
+        io.to(preBound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, null); }
       const bound = roomManager.leaveRoom(socket.id);
       if (!bound) return;
       const clearedVoice = commsManager.removePlayer(bound.removedPlayerId);
@@ -345,6 +398,7 @@ export function createMultiplayerSocketServer(
 
       const bound = roomManager.getBindingBySocket(socket.id);
       if (!bound) return;
+      if (combatManager.isParticipant(bound.room.roomId, bound.player.playerId)) return;
 
       const validated = validatePlayerUpdatePayload(raw);
       if (!validated) return;
@@ -899,7 +953,29 @@ export function createMultiplayerSocketServer(
       roomManager.worlds.setWeather(bound.room.world, weatherMode);
     });
 
+    socket.on(CLIENT_EVENTS.COOP_STORY_ACTION, (raw: { kind?: string; targetId?: string; optionId?: string }) => {
+      if (!guardMessage(raw)) return;
+      const bound = roomManager.getBindingBySocket(socket.id);
+      if (!bound || !raw || typeof raw.kind !== 'string') {
+        emitError(socket, 'INVALID_PAYLOAD', 'Invalid cooperative story action');
+        return;
+      }
+      const res = roomManager.coopStory.handleAction(bound.room, bound.player.playerId, {
+        kind: raw.kind as 'start' | 'stop' | 'ack_conversation' | 'clue_found' | 'advance_confrontation' | 'vote_decision',
+        targetId: typeof raw.targetId === 'string' ? raw.targetId.slice(0, 64) : undefined,
+        optionId: typeof raw.optionId === 'string' ? raw.optionId.slice(0, 64) : undefined,
+      });
+      if (!res.ok) {
+        emitError(socket, 'UNAUTHORIZED_ACTION', res.error ?? 'Action rejected');
+        return;
+      }
+      io.to(bound.room.roomId).emit(SERVER_EVENTS.COOP_STORY_STATE, bound.room.world.coopStory);
+    });
+
     socket.on('disconnect', () => {
+      const preBound = roomManager.getBindingBySocket(socket.id);
+      if (preBound) { combatManager.disconnect(preBound.room.roomId, preBound.player.playerId);
+        io.to(preBound.room.roomId).emit(SERVER_EVENTS.COMBAT_STATE, null); }
       rateLimiter.remove(socket.id);
       const room = roomManager.markSocketDisconnected(socket.id);
       if (room) {
@@ -909,6 +985,7 @@ export function createMultiplayerSocketServer(
   });
 
   const shutdown = async () => {
+    clearInterval(combatTimer);
     gameLoop.stop();
     io.emit(SERVER_EVENTS.ROOM_ERROR, {
       code: 'SERVER_SHUTTING_DOWN',

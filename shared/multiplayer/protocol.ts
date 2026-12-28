@@ -79,6 +79,12 @@ export type MultiplayerErrorCode =
   | 'SERVER_SHUTTING_DOWN';
 
 export const CLIENT_EVENTS = {
+  COMBAT_CHALLENGE: 'combat:challenge',
+  COMBAT_ACCEPT: 'combat:accept',
+  COMBAT_DECLINE: 'combat:decline',
+  COMBAT_INPUT: 'combat:input',
+  COMBAT_CANCEL: 'combat:cancel',
+  COMBAT_REMATCH: 'combat:rematch',
   ROOM_CREATE: 'room:create',
   ROOM_JOIN: 'room:join',
   ROOM_RECONNECT: 'room:reconnect',
@@ -111,9 +117,11 @@ export const CLIENT_EVENTS = {
   VOICE_OFFER: 'voice:offer',
   VOICE_ANSWER: 'voice:answer',
   VOICE_ICE: 'voice:ice',
+  COOP_STORY_ACTION: 'story:coop_action',
 } as const;
 
 export const SERVER_EVENTS = {
+  COMBAT_STATE: 'combat:state',
   ROOM_JOINED: 'room:joined',
   ROOM_UPDATED: 'room:updated',
   ROOM_LEFT: 'room:left',
@@ -133,4 +141,5 @@ export const SERVER_EVENTS = {
   VOICE_ICE: 'voice:ice',
   PLAYER_PONG: 'player:pong',
   SERVER_METRICS: 'server:metrics',
+  COOP_STORY_STATE: 'story:coop_state',
 } as const;

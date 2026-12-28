@@ -1,4 +1,8 @@
+import { inputManager } from '../input/inputManager';
+import { audioManager } from '../audio/audioManager';
 import React, { useEffect, useRef, useState } from 'react';
+import { CombatLabDiagnostics } from './CombatLabHUD';
+import { useCombatLab } from './combatLabStore';
 import { perfMonitor } from '../engine/perfMonitor';
 import { liveCampusClock, formatCampusTime } from '../simulation/campusClock';
 import { useGameStore } from '../state/gameStore';
@@ -35,6 +39,8 @@ export const DevDebugOverlay: React.FC = () => {
   const toggleInteractZones = useDevDebugStore((s) => s.toggleInteractZones);
   const showRacingDiagnostics = useDevDebugStore((s) => s.showRacingDiagnostics);
   const toggleRacingDiagnostics = useDevDebugStore((s) => s.toggleRacingDiagnostics);
+  const showVehicleContacts = useDevDebugStore((s) => s.showVehicleContacts);
+  const toggleVehicleContacts = useDevDebugStore((s) => s.toggleVehicleContacts);
   const selectedSpawnId = useDevDebugStore((s) => s.selectedSpawnId);
   const setSelectedSpawnId = useDevDebugStore((s) => s.setSelectedSpawnId);
 
@@ -213,6 +219,7 @@ export const DevDebugOverlay: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'F2' && !e.repeat) {
+        inputManager.exitPointerLock();
         toggleOpen();
       }
     };
@@ -257,6 +264,17 @@ export const DevDebugOverlay: React.FC = () => {
         </button>
       </div>
 
+      <div className="dev-debug-section">
+        <label>Combat practice — animation blockout</label>
+        <p style={{ fontSize: 11 }}>Solo development preview. Combat clips and runtime quality are not certified.</p>
+        {mpMode === 'solo' && playerMode === 'ON_FOOT' && (matchState === 'AVAILABLE' || matchState === 'CANCELLED') && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['target', 'easy', 'normal', 'hard'] as const).map(d => <button key={d} className="seg-btn"
+              onClick={() => { audioManager.unlockAndStart(); useCombatLab.getState().start(d); toggleOpen(); }}>{d === 'target' ? 'Practice target' : d}</button>)}
+          </div>
+        )}
+        <CombatLabDiagnostics />
+      </div>
       <div className="dev-debug-grid">
         <span>Coords</span>
         <b>
@@ -277,6 +295,10 @@ export const DevDebugOverlay: React.FC = () => {
         <b>
           {perf.avgFps} FPS • {perf.drawCalls} DC • {Math.round(perf.triangles / 1000)}k Δ
         </b>
+        <span>Renderer</span>
+        <b>{perfMonitor.rendererLifecycle.active} active / {perfMonitor.rendererLifecycle.created} created / {perfMonitor.rendererLifecycle.peak} peak</b>
+        <span>Context</span>
+        <b>{perfMonitor.rendererLifecycle.lost} lost / {perfMonitor.rendererLifecycle.restored} restored · {perf.geometries} geo / {perf.textures} tex</b>
       </div>
 
       <div className="dev-debug-section">
@@ -392,6 +414,9 @@ export const DevDebugOverlay: React.FC = () => {
             onClick={toggleRacingDiagnostics}
           >
             RACE LINE
+          </button>
+          <button className={`seg-btn ${showVehicleContacts ? 'active' : ''}`} onClick={toggleVehicleContacts}>
+            VEHICLE CONTACTS
           </button>
         </div>
       </div>

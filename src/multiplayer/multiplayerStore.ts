@@ -13,6 +13,7 @@ import {
   VoiceConfigPayload,
   VoicePeerStatePayload,
 } from '../../shared/multiplayer/types';
+import { CoopStorySnapshot } from '../../shared/story/coopStoryTypes';
 import { sanitizeInviteCode } from '../../shared/multiplayer/validation';
 import { NpcSyncBuffer } from './npcSyncBuffer';
 import { SnapshotBuffer } from './snapshotBuffer';
@@ -128,6 +129,7 @@ export interface MultiplayerStoreState {
   activeRace: MultiplayerRaceSnapshot | null;
   raceModalOpen: boolean;
   raceHubId: string | null;
+  coopStory: CoopStorySnapshot | null;
 
   // M5 Text Chat & Quick Comms
   chatMessages: ChatMessagePayload[];
@@ -236,6 +238,7 @@ export interface MultiplayerStoreState {
     npcBufferSize: number;
     remoteDiagnostics: RemoteDiagnosticEntry[];
   }) => void;
+  setCoopStory: (coop: CoopStorySnapshot | null) => void;
   resetToSolo: () => void;
 }
 
@@ -258,6 +261,7 @@ export const useMultiplayerStore = create<MultiplayerStoreState>((set) => ({
   activeRace: null,
   raceModalOpen: false,
   raceHubId: null,
+  coopStory: null,
 
   chatMessages: [],
   unreadChatCount: 0,
@@ -429,6 +433,7 @@ export const useMultiplayerStore = create<MultiplayerStoreState>((set) => ({
       };
     }),
   updateNetworkMetrics: (metrics) => set(metrics),
+  setCoopStory: (coopStory) => set({ coopStory }),
   resetToSolo: () => {
     liveMultiplayerRuntime.snapshotBuffer.clear();
     liveMultiplayerRuntime.npcSyncBuffer.clear();
@@ -453,6 +458,7 @@ export const useMultiplayerStore = create<MultiplayerStoreState>((set) => ({
       activeRace: null,
       raceModalOpen: false,
       raceHubId: null,
+      coopStory: null,
       chatMessages: [],
       unreadChatCount: 0,
       chatOpen: false,

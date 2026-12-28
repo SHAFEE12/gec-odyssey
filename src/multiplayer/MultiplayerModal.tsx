@@ -15,6 +15,7 @@ export const MultiplayerModal: React.FC = () => {
   const hostPlayerId = useMultiplayerStore((s) => s.hostPlayerId);
   const localPlayerId = useMultiplayerStore((s) => s.localPlayerId);
   const participants = useMultiplayerStore((s) => s.participants);
+  const coopStory = useMultiplayerStore((s) => s.coopStory);
   const pendingInviteCode = useMultiplayerStore((s) => s.pendingInviteCode);
   const setPendingInviteCode = useMultiplayerStore((s) => s.setPendingInviteCode);
   const errorMessage = useMultiplayerStore((s) => s.errorMessage);
@@ -204,6 +205,35 @@ export const MultiplayerModal: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              <div>
+                <div className="mp-label" style={{ marginBottom: 8 }}>
+                  Cooperative Story Sync (Preview · 2–4 Players)
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {isHost && !coopStory?.active && (
+                    <button
+                      className="aaa-choice"
+                      onClick={() => multiplayerManager.sendCoopStoryAction({ kind: 'start' })}
+                    >
+                      Start Co-op Sync
+                    </button>
+                  )}
+                  {isHost && coopStory?.active && (
+                    <button
+                      className="aaa-choice"
+                      onClick={() => multiplayerManager.sendCoopStoryAction({ kind: 'stop' })}
+                    >
+                      Stop Co-op Sync
+                    </button>
+                  )}
+                  <span className="mp-player-meta">
+                    {coopStory?.active
+                      ? `Active · ${coopStory.sceneId}`
+                      : 'Session-local supporting roles & shared objectives (requires live room test)'}
+                  </span>
+                </div>
+              </div>
 
               <button
                 className="aaa-choice"

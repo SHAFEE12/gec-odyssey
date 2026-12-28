@@ -151,19 +151,46 @@ export function computeCharacterPose(
       break;
     }
     case 'sit': {
-      out.bodyY = -0.26;
-      out.leftLegX = -1.3;
-      out.rightLegX = -1.3;
-      out.leftKneeX = 1.25;
-      out.rightKneeX = 1.25;
-      out.leftArmX = -0.48;
-      out.rightArmX = -0.48;
+      out.bodyY = -0.28 + Math.sin(cycleTime * 1.6) * 0.004;
+      out.torsoPitch = 0.04 + Math.sin(cycleTime * 1.3) * 0.01;
+      out.leftLegX = -1.16;
+      out.rightLegX = -1.16;
+      out.leftKneeX = 1.12;
+      out.rightKneeX = 1.12;
+      out.leftFootX = 0.04;
+      out.rightFootX = 0.04;
+      // Relaxed hands resting gently near lap/thighs rather than stiffly in front
+      out.leftArmX = -0.18;
+      out.rightArmX = -0.18;
+      out.leftArmZ = 0.06;
+      out.rightArmZ = -0.06;
+      out.leftElbowX = -0.82;
+      out.rightElbowX = -0.82;
+      out.headYaw = Math.sin(cycleTime * 0.45) * 0.03;
+      break;
+    }
+    case 'ride_moto_pillion': {
+      out.bodyY = -0.12;
+      out.legStraddle = 0.05;
+      out.torsoPitch = 0.16;
+      out.headPitch = -0.11;
+      out.leftLegX = -0.78;
+      out.rightLegX = -0.78;
+      out.leftKneeX = 1.24;
+      out.rightKneeX = 1.24;
+      out.leftFootX = 0.1;
+      out.rightFootX = 0.1;
+      out.leftArmX = -0.44;
+      out.rightArmX = -0.44;
       out.leftElbowX = -0.78;
       out.rightElbowX = -0.78;
+      out.leftArmZ = -0.06;
+      out.rightArmZ = 0.06;
       break;
     }
     case 'ride_moto': {
       out.bodyY = -0.15;
+      out.legStraddle = 0.06;
       out.torsoPitch = 0.34;
       out.headPitch = -0.26;
       out.leftLegX = -0.66;

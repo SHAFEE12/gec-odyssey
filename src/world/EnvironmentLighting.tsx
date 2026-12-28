@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { Environment, Sky } from '@react-three/drei';
 import * as THREE from 'three';
 import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
+import { useStoryStore } from '../story/storyStore';
 
 class HdriErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -19,49 +20,52 @@ class HdriErrorBoundary extends Component<
 
 export const EnvironmentLighting: React.FC = () => {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
   const period = useGameStore((s) => s.clockDisplay.period);
   const weatherMode = useGameStore((s) => s.weatherMode);
+  const campaignMode = useStoryStore((s) => s.campaignMode);
+  const currentSceneId = useStoryStore((s) => s.currentSceneId);
   const preset = QUALITY_PRESETS[graphicsQuality];
 
-  // Day/night + weather atmosphere presets (balanced contrast & golden-hour directional depth)
+  // Day/night + weather + Chapter One scene-progression atmosphere presets
   const sunLightRef = useRef<THREE.DirectionalLight>(null);
   const sunTargetRef = useRef<THREE.Object3D>(new THREE.Object3D());
 
   const atmos = useMemo(() => {
     let base = {
-      bg: '#b5cde2',
-      fog: '#c4d8ea',
-      hemiSky: '#c6def5',
-      hemiGround: '#4a5c3a',
-      hemiIntensity: 0.68,
-      sunPos: [76, 54, 62] as [number, number, number],
-      sunColor: '#fff0d4',
-      sunIntensity: 2.05,
-      hillColor: '#768d87',
+      bg: '#acc6de',
+      fog: '#bdd2e4',
+      hemiSky: '#c0daf2',
+      hemiGround: '#435334',
+      hemiIntensity: 0.54,
+      sunPos: [68, 52, 56] as [number, number, number],
+      sunColor: '#ffedd0',
+      sunIntensity: 1.92,
+      hillColor: '#6f857e',
     };
     if (period === 'afternoon') {
       base = {
-        bg: '#9ec0e0',
-        fog: '#b6cee4',
-        hemiSky: '#d4e8f8',
-        hemiGround: '#546945',
-        hemiIntensity: 0.72,
-        sunPos: [40, 88, 52],
-        sunColor: '#fff9ea',
-        sunIntensity: 2.15,
-        hillColor: '#6f8780',
+        bg: '#9abbd9',
+        fog: '#b2cadf',
+        hemiSky: '#cbe0f2',
+        hemiGround: '#4a5c3c',
+        hemiIntensity: 0.56,
+        sunPos: [54, 62, 50],
+        sunColor: '#fff2d8',
+        sunIntensity: 1.95,
+        hillColor: '#6b827b',
       };
     } else if (period === 'evening') {
       base = {
-        bg: '#d99a6c',
-        fog: '#cfa080',
-        hemiSky: '#f0b88f',
-        hemiGround: '#4a4538',
-        hemiIntensity: 0.55,
+        bg: '#cf9266',
+        fog: '#c49474',
+        hemiSky: '#e8b087',
+        hemiGround: '#3d392e',
+        hemiIntensity: 0.48,
         sunPos: [-90, 28, 35],
-        sunColor: '#ffb370',
+        sunColor: '#ffae66',
         sunIntensity: 1.55,
-        hillColor: '#635959',
+        hillColor: '#5c5252',
       };
     } else if (period === 'night') {
       base = {
@@ -75,6 +79,57 @@ export const EnvironmentLighting: React.FC = () => {
         sunIntensity: 0.65,
         hillColor: '#1e293b',
       };
+    }
+
+    // Story Chapter One gradual afternoon -> dusk thriller -> calm return atmosphere
+    if (campaignMode === 'story' && currentSceneId) {
+      if (currentSceneId === 'ch1_s01_pond_opening' || currentSceneId === 'ch1_s02_campus_life') {
+        base = {
+          bg: '#adc7dc',
+          fog: '#c4d2de',
+          hemiSky: '#d4e4f2',
+          hemiGround: '#414f34',
+          hemiIntensity: 0.48,
+          sunPos: [56, 42, 46],
+          sunColor: '#ffe3b3',
+          sunIntensity: 1.88,
+          hillColor: '#6d8279',
+        };
+      } else if (
+        currentSceneId === 'ch1_s03_unknown_call' ||
+        currentSceneId === 'ch1_s04_journey' ||
+        currentSceneId === 'ch1_s05_arrival_investigation' ||
+        currentSceneId === 'ch1_s06_s07_courtyard' ||
+        currentSceneId === 'ch1_s08_fight'
+      ) {
+        base = {
+          bg: '#b57b56',
+          fog: '#a57962',
+          hemiSky: '#c79678',
+          hemiGround: '#332f28',
+          hemiIntensity: 0.44,
+          sunPos: [-78, 24, 34],
+          sunColor: '#ff9e5e',
+          sunIntensity: 1.48,
+          hillColor: '#52494a',
+        };
+      } else if (
+        currentSceneId === 'ch1_s09_rescue' ||
+        currentSceneId === 'ch1_s10_return_music' ||
+        currentSceneId === 'ch1_s11_second_call'
+      ) {
+        base = {
+          bg: '#647699',
+          fog: '#7383a1',
+          hemiSky: '#8fa4cc',
+          hemiGround: '#2e3632',
+          hemiIntensity: 0.46,
+          sunPos: [-84, 20, -34],
+          sunColor: '#f2b780',
+          sunIntensity: 1.18,
+          hillColor: '#3f4959',
+        };
+      }
     }
 
     if (weatherMode === 'cloudy' || weatherMode === 'rain') {
@@ -91,7 +146,7 @@ export const EnvironmentLighting: React.FC = () => {
       }
     }
     return base;
-  }, [period, weatherMode]);
+  }, [period, weatherMode, campaignMode, currentSceneId]);
 
   const fogNear = weatherMode === 'foggy' ? 18 : weatherMode === 'rain' ? 42 : 90;
   const fogFar =
@@ -177,7 +232,7 @@ export const EnvironmentLighting: React.FC = () => {
         position={[atmos.sunPos[0], Math.max(40, atmos.sunPos[1]), atmos.sunPos[2]]}
         intensity={atmos.sunIntensity}
         color={atmos.sunColor}
-        castShadow={preset.shadows}
+        castShadow={preset.shadows && !lowMemoryMode}
         shadow-mapSize-width={preset.shadowMapSize}
         shadow-mapSize-height={preset.shadowMapSize}
         shadow-camera-near={12}

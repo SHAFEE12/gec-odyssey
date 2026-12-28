@@ -6,6 +6,9 @@ import { useCharacterStore } from './character/characterStore';
 import { useGameStore } from './state/gameStore';
 import { MultiplayerModal } from './multiplayer/MultiplayerModal';
 import { multiplayerManager } from './multiplayer/multiplayerManager';
+import { audioManager } from './audio/audioManager';
+import { useProgressionStore } from './missions/progressionStore';
+import { useRaceStore } from './racing/raceStore';
 
 const GameEngineLazy = React.lazy(() =>
   import('./engine/GameEngine').then((m) => ({ default: m.GameEngine }))
@@ -38,6 +41,7 @@ const MultiplayerRaceHUDLazy = React.lazy(() =>
 const MultiplayerCommsOverlayLazy = React.lazy(() =>
   import('./multiplayer/MultiplayerCommsOverlay').then((m) => ({ default: m.MultiplayerCommsOverlay }))
 );
+const CombatOverlayLazy = React.lazy(() => import('./multiplayer/CombatOverlay').then(m => ({ default: m.CombatOverlay })));
 const BadmintonHUDLazy = React.lazy(() =>
   import('./sports/BadmintonHUD').then((m) => ({ default: m.BadmintonHUD }))
 );
@@ -50,6 +54,28 @@ const DevDebugOverlayLazy = import.meta.env.DEV
       import('./dev/DevDebugOverlay').then((m) => ({ default: m.DevDebugOverlay }))
     )
   : null;
+const CombatMenuLazy = React.lazy(() => import('./combat/CombatMenu').then(m => ({ default: m.CombatMenu })));
+const PhoneOverlayLazy = React.lazy(() =>
+  import('./story/PhoneOverlay').then((m) => ({ default: m.PhoneOverlay }))
+);
+const CinematicOverlayLazy = React.lazy(() =>
+  import('./story/CinematicOverlay').then((m) => ({ default: m.CinematicOverlay }))
+);
+const StoryDialogueOverlayLazy = React.lazy(() =>
+  import('./story/StoryDialogueOverlay').then((m) => ({ default: m.StoryDialogueOverlay }))
+);
+const StoryCombatHUDLazy = React.lazy(() =>
+  import('./story/StoryCombatHUD').then((m) => ({ default: m.StoryCombatHUD }))
+);
+const ChapterSummaryOverlayLazy = React.lazy(() =>
+  import('./story/ChapterSummaryOverlay').then((m) => ({ default: m.ChapterSummaryOverlay }))
+);
+const KalyaniPlayerHUDLazy = React.lazy(() =>
+  import('./story/KalyaniPlayerHUD').then((m) => ({ default: m.KalyaniPlayerHUD }))
+);
+const CoopStoryOverlayLazy = React.lazy(() =>
+  import('./multiplayer/CoopStoryOverlay').then((m) => ({ default: m.CoopStoryOverlay }))
+);
 
 interface EngineBoundaryState {
   hasError: boolean;
@@ -86,6 +112,20 @@ export const App: React.FC = () => {
   const matchState = useBadmintonStore((s) => s.matchState);
   const isCustomizerOpen = useCharacterStore((s) => s.isCustomizerOpen);
   const isSportActive = matchState !== 'AVAILABLE' && matchState !== 'CANCELLED';
+  const activeTimeTrial = useProgressionStore((s) => s.activeRace);
+  const compRaceState = useRaceStore((s) => s.raceState);
+  const isRacing =
+    activeTimeTrial !== null || compRaceState === 'COUNTDOWN' || compRaceState === 'RACING';
+
+  useEffect(() => {
+    if (phase === 'menu') {
+      void audioManager.setMusicTrack('menu');
+    } else if (phase === 'playing') {
+      void audioManager.setMusicTrack(isRacing ? 'racing' : 'exploration');
+    } else {
+      void audioManager.setMusicTrack('none');
+    }
+  }, [phase, isRacing]);
 
   useEffect(() => {
     multiplayerManager.tryReconnectSavedSession();
@@ -131,6 +171,14 @@ export const App: React.FC = () => {
           <MultiplayerRaceModalLazy />
           <MultiplayerRaceHUDLazy />
           <MultiplayerCommsOverlayLazy />
+          <CombatOverlayLazy />
+          <PhoneOverlayLazy />
+          <CinematicOverlayLazy />
+          <StoryDialogueOverlayLazy />
+          <StoryCombatHUDLazy />
+          <KalyaniPlayerHUDLazy />
+          <ChapterSummaryOverlayLazy />
+          <CoopStoryOverlayLazy />
         </Suspense>
       )}
       {phase === 'paused' && (
@@ -144,6 +192,7 @@ export const App: React.FC = () => {
         </Suspense>
       )}
       <MultiplayerModal />
+      {phase === 'playing' && <Suspense fallback={null}><CombatMenuLazy /></Suspense>}
       {DevDebugOverlayLazy && (phase === 'playing' || phase === 'paused') && (
         <Suspense fallback={null}>
           <DevDebugOverlayLazy />

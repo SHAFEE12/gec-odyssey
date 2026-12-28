@@ -12,6 +12,9 @@ import { COMPETITIVE_RACES, DIFFICULTY_PROFILES } from '../racing/raceTracks';
 import { useRaceStore } from '../racing/raceStore';
 import { computeClubRank, evaluateRaceUnlock } from '../racing/ringSociety';
 import { makeVersionedRecordKey, RaceDifficulty } from '../racing/raceTypes';
+import { findNextChapterObjective } from '../story/storyConditions';
+import { useStoryStore } from '../story/storyStore';
+import { resolveLocalizedText } from '../story/storyTypes';
 
 export const MissionJournal: React.FC = () => {
   const isJournalOpen = useProgressionStore((s) => s.isJournalOpen);
@@ -41,7 +44,18 @@ export const MissionJournal: React.FC = () => {
   const playerMode = useGameStore((s) => s.playerMode);
   const activeVehicleId = useGameStore((s) => s.activeVehicleId);
 
+  const campaignMode = useStoryStore((s) => s.campaignMode);
+  const storyLocale = useStoryStore((s) => s.locale);
+  const storyChapter = useStoryStore((s) => s.getCurrentChapter());
+  const storySceneId = useStoryStore((s) => s.currentSceneId);
+  const storyCompletedObj = useStoryStore((s) => s.completedObjectives);
+  const storyClues = useStoryStore((s) => s.discoveredClues);
+  const storyRel = useStoryStore((s) => s.relationships);
+  const restartChapter = useStoryStore((s) => s.restartChapter);
+  const resetStoryProgressConfirmed = useStoryStore((s) => s.resetStoryProgressConfirmed);
+
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmStoryReset, setConfirmStoryReset] = useState(false);
 
   if (!isJournalOpen) return null;
 
@@ -76,6 +90,77 @@ export const MissionJournal: React.FC = () => {
         <div className="journal-grid">
           {/* Missions */}
           <div className="journal-col">
+            {storyChapter && (
+              <>
+                <div className="journal-section-label">
+                  Story Campaign · {resolveLocalizedText(storyChapter.campaignTitle, storyLocale)}
+                </div>
+                <div className="journal-item">
+                  <div className="journal-item-head">
+                    <span>{resolveLocalizedText(storyChapter.title, storyLocale)}</span>
+                    <span className="journal-status">
+                      {campaignMode === 'story' ? 'Active' : 'Paused'}
+                    </span>
+                  </div>
+                  <p className="journal-item-copy">
+                    {resolveLocalizedText(storyChapter.summary, storyLocale)}
+                  </p>
+                  {(() => {
+                    const nextObj = findNextChapterObjective(storyChapter, storySceneId, storyCompletedObj);
+                    return nextObj ? (
+                      <div className="journal-next-step">
+                        Current: {resolveLocalizedText(nextObj.label, storyLocale)}
+                      </div>
+                    ) : null;
+                  })()}
+                  <div className="journal-reward" style={{ marginTop: 4 }}>
+                    Clues: {storyClues.length}/{storyChapter.clues.length} &middot; Sana {storyRel.bond_sana ?? 0} &middot; Riya {storyRel.trust_riya ?? 0}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="aaa-choice"
+                      onClick={() => {
+                        restartChapter(storyChapter.id);
+                        setJournalOpen(false);
+                      }}
+                    >
+                      Restart chapter
+                    </button>
+                    {!confirmStoryReset ? (
+                      <button
+                        type="button"
+                        className="aaa-choice"
+                        onClick={() => setConfirmStoryReset(true)}
+                      >
+                        Reset story
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="aaa-choice active"
+                          onClick={() => {
+                            resetStoryProgressConfirmed();
+                            setConfirmStoryReset(false);
+                          }}
+                        >
+                          Confirm reset
+                        </button>
+                        <button
+                          type="button"
+                          className="aaa-choice"
+                          onClick={() => setConfirmStoryReset(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
             <div className="journal-section-label">Missions</div>
             {MISSIONS.map((m) => {
               const status = missionStatuses[m.id] ?? 'AVAILABLE';

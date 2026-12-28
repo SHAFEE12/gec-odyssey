@@ -1,4 +1,5 @@
 import { NpcBehaviorState } from '../../src/npc/npcTypes';
+import { CoopStorySnapshot } from '../story/coopStoryTypes';
 import { MultiplayerErrorCode } from './protocol';
 
 export type GameMode = 'solo' | 'multiplayer';
@@ -136,6 +137,7 @@ export interface RoomJoinedPayload {
   vehicles: SharedVehicleState[];
   traffic: SharedTrafficState[];
   raceState?: MultiplayerRaceSnapshot | null;
+  coopStory?: CoopStorySnapshot;
   participants: RoomParticipantSummary[];
 }
 
@@ -208,6 +210,7 @@ export interface WorldSnapshotPayload {
   trafficFullSync?: boolean;
   traffic?: SharedTrafficDelta[];
   raceState?: MultiplayerRaceSnapshot | null;
+  coopStory?: CoopStorySnapshot;
   ackSeqs: Record<string, number>;
   corrections: Record<string, [number, number, number]>;
   players: RemotePlayerState[];

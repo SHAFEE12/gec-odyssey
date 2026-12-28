@@ -36,10 +36,15 @@ import {
   WorldSnapshotPayload,
 } from '../../shared/multiplayer/types';
 import { voiceManager } from './voiceManager';
+import { combatPrediction, useCombatNetwork } from './combatNetworkStore';
+import type { CombatSnapshot } from '../../shared/combat/network';
+import type { CombatInput } from '../../shared/combat/engine';
+import type { CoopStoryActionRequest, CoopStorySnapshot } from '../../shared/story/coopStoryTypes';
 import { SHARED_SEATS } from '../../shared/multiplayer/campusInteractables';
 import { sanitizeInviteCode } from '../../shared/multiplayer/validation';
 import { formatCampusTime, liveCampusClock } from '../simulation/campusClock';
 import { audioManager } from '../audio/audioManager';
+import { useProgressionStore } from '../missions/progressionStore';
 import { inputManager } from '../input/inputManager';
 import { livePlayerTransform, useGameStore } from '../state/gameStore';
 import { liveRaceRuntime } from '../racing/raceStore';
@@ -116,6 +121,7 @@ function buildAppearanceSummary(): AppearanceSummary {
 
 class MultiplayerManager {
   private socket: Socket | null = null;
+  private combatAudioSeen = new Set<string>();
   private seqCounter = 0;
   private lastSendAtMs = 0;
   private lastClockHudSyncMs = 0;
@@ -219,6 +225,7 @@ class MultiplayerManager {
   }
 
   public leaveRoom(returnToMainMenu = false): void {
+    useCombatNetwork.getState().setSnapshot(null);
     clearSavedReconnectSession();
     this.pendingAction = null;
     if (this.socket) {
@@ -267,6 +274,12 @@ class MultiplayerManager {
     const store = useMultiplayerStore.getState();
     if (store.mode !== 'multiplayer' || !this.socket || !this.socket.connected) return;
     this.emitTracked(this.socket, CLIENT_EVENTS.WORLD_SET_WEATHER, { weatherMode });
+  }
+
+  public sendCoopStoryAction(action: CoopStoryActionRequest): void {
+    const store = useMultiplayerStore.getState();
+    if (store.mode !== 'multiplayer' || !this.socket || !this.socket.connected) return;
+    this.emitTracked(this.socket, CLIENT_EVENTS.COOP_STORY_ACTION, action);
   }
 
   public sendSitRequest(seatId: string): void {
@@ -400,6 +413,18 @@ class MultiplayerManager {
     const store = useMultiplayerStore.getState();
     if (store.mode !== 'multiplayer' || !this.socket || !this.socket.connected) return;
     this.emitTracked(this.socket, CLIENT_EVENTS.RACE_CREATE, { raceId, lapCount, vehicleId });
+  }
+
+  public sendCombat(event: 'challenge' | 'accept' | 'decline' | 'cancel' | 'rematch', targetPlayerId?: string): void {
+    if (!this.socket?.connected || useMultiplayerStore.getState().mode !== 'multiplayer') return;
+    const name = { challenge: CLIENT_EVENTS.COMBAT_CHALLENGE, accept: CLIENT_EVENTS.COMBAT_ACCEPT,
+      decline: CLIENT_EVENTS.COMBAT_DECLINE, cancel: CLIENT_EVENTS.COMBAT_CANCEL,
+      rematch: CLIENT_EVENTS.COMBAT_REMATCH }[event];
+    this.emitTracked(this.socket, name, event === 'challenge' ? { targetPlayerId } : {});
+  }
+  public sendCombatInput(input: CombatInput): void {
+    if (!this.socket?.connected || useMultiplayerStore.getState().mode !== 'multiplayer') return;
+    this.emitTracked(this.socket, CLIENT_EVENTS.COMBAT_INPUT, input);
   }
 
   public sendRaceJoin(vehicleId?: string): void {
@@ -560,6 +585,7 @@ class MultiplayerManager {
     });
 
     socket.on('disconnect', () => {
+      useCombatNetwork.getState().setSnapshot(null);
       const store = useMultiplayerStore.getState();
       if (store.mode === 'multiplayer') {
         store.setConnectionStatus('reconnecting', 'Connection lost — attempting to reconnect...');
@@ -597,6 +623,9 @@ class MultiplayerManager {
       }
       if (payload.raceState !== undefined) {
         this.syncRaceState(payload.raceState ?? null);
+      }
+      if (payload.coopStory) {
+        useMultiplayerStore.getState().setCoopStory(payload.coopStory);
       }
 
       // Seed remoteMeta static appearance/identity from RoomParticipantSummary
@@ -675,6 +704,7 @@ class MultiplayerManager {
     });
 
     socket.on(SERVER_EVENTS.ROOM_LEFT, () => {
+      useCombatNetwork.getState().setSnapshot(null);
       clearSavedReconnectSession();
       this.stopTimers();
       useMultiplayerStore.getState().resetToSolo();
@@ -807,6 +837,29 @@ class MultiplayerManager {
     socket.on(SERVER_EVENTS.RACE_STATE, (payload: MultiplayerRaceSnapshot | null) => {
       this.inMsgCount += 1;
       this.syncRaceState(payload);
+    });
+    socket.on(SERVER_EVENTS.COMBAT_STATE, (payload: CombatSnapshot | null) => {
+      this.inMsgCount += 1;
+      const previous = useCombatNetwork.getState().snapshot;
+      if (payload?.phase === 'results' && previous?.phase !== 'results' &&
+        payload.fighters.some(f => f.id === useMultiplayerStore.getState().localPlayerId))
+        useProgressionStore.getState().awardCombatMilestone('multiplayer');
+      if (!payload || (payload.phase === 'countdown' && payload.round === 1 && payload.fighters[0]?.tick <= 3))
+        this.combatAudioSeen.clear();
+      if (payload) for (const event of payload.events ?? []) {
+        const key = `${payload.round}:${event.tick}:${event.kind}:${event.actor}:${event.target ?? ''}`;
+        if (this.combatAudioSeen.has(key)) continue;
+        this.combatAudioSeen.add(key);
+        if (this.combatAudioSeen.size > 256) this.combatAudioSeen.clear();
+        if (event.kind === 'attack' && event.actor === useMultiplayerStore.getState().localPlayerId) continue;
+        const actor = payload.fighters.find(f => f.id === event.actor);
+        if (actor) audioManager.playCombatEffect(event.kind, { x: actor.x, y: 0.12, z: actor.z }, event.attack,
+          event.actor === useMultiplayerStore.getState().localPlayerId);
+      }
+      if (payload?.fighters.some(f => f.id === combatPrediction.actorId && f.state !== 'stance') || !payload) {
+        combatPrediction.attack = null;
+      }
+      useCombatNetwork.getState().setSnapshot(payload);
     });
 
     socket.on(SERVER_EVENTS.PLAYER_PONG, (payload: PongResponsePayload) => {
@@ -954,6 +1007,14 @@ class MultiplayerManager {
       if (payload.raceState !== undefined) {
         this.syncRaceState(payload.raceState ?? null);
       }
+      if (payload.coopStory) {
+        useMultiplayerStore.getState().setCoopStory(payload.coopStory);
+      }
+    });
+
+    socket.on(SERVER_EVENTS.COOP_STORY_STATE, (coop: CoopStorySnapshot) => {
+      this.inMsgCount += 1;
+      useMultiplayerStore.getState().setCoopStory(coop);
     });
 
     socket.on(SERVER_EVENTS.CHAT_MESSAGE, (msg: ChatMessagePayload) => {

@@ -131,3 +131,11 @@ export const useCharacterStore = create<CharacterStoreState>((set) => ({
     set({ appearance: fresh });
   },
 }));
+
+/**
+ * Returns the active playable GLB model URL for Saleem / the user's character.
+ * Ensures cinematics, combat, driving, and on-foot gameplay all share the same model.
+ */
+export function getSelectedPlayerAvatarUrl(): string {
+  return '/assets/models/model.glb';
+}

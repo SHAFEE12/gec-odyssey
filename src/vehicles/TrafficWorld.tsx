@@ -300,7 +300,8 @@ export const TrafficWorld: React.FC = () => {
   const mpMode = useMultiplayerStore((s) => s.mode);
   const period = useGameStore((s) => s.clockDisplay.period);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
+  const reducedVehicleMemory = useGameStore((state) => state.lowMemoryMode);
+  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb && !reducedVehicleMemory;
   const isNight = period === 'night' || period === 'evening' || liveRaceRuntime.forceNightMode;
 
   const agentsRef = useRef<TrafficAgentState[]>(

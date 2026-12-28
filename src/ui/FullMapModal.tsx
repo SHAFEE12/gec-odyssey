@@ -22,6 +22,10 @@ import { COMPETITIVE_RACES, RACE_TRACKS } from '../racing/raceTracks';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
+import { CHAPTER_ONE_KILN_YARD } from '../story/chapterOneData';
+import { findNextChapterObjective } from '../story/storyConditions';
+import { useStoryStore } from '../story/storyStore';
+import { resolveLocalizedText } from '../story/storyTypes';
 
 export const FullMapModal: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -298,6 +302,46 @@ export const FullMapModal: React.FC = () => {
           ctx.beginPath();
           ctx.arc(ox, oy, 4.2, 0, Math.PI * 2);
           ctx.fill();
+        }
+      }
+    }
+
+    // Story Campaign Objective & Provisional Story Location
+    const storyState = useStoryStore.getState();
+    if (storyState.campaignMode === 'story') {
+      const chapter = storyState.getCurrentChapter();
+      if (chapter) {
+        if (storyState.currentSceneId !== 'ch1_scene_campus_call') {
+          const kx = originX + CHAPTER_ONE_KILN_YARD.x * scale;
+          const ky = originY + CHAPTER_ONE_KILN_YARD.z * scale;
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(kx - 6, ky - 6, 12, 12);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(resolveLocalizedText(CHAPTER_ONE_KILN_YARD.name, storyState.locale), kx, ky - 11);
+        }
+
+        const nextStoryObj = findNextChapterObjective(
+          chapter,
+          storyState.currentSceneId,
+          storyState.completedObjectives
+        );
+        if (nextStoryObj?.marker) {
+          const sx = originX + nextStoryObj.marker[0] * scale;
+          const sy = originY + nextStoryObj.marker[1] * scale;
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 4.6, 0, Math.PI * 2);
+          ctx.fill();
+          if (nextStoryObj.markerLabel) {
+            ctx.fillStyle = '#fde68a';
+            ctx.fillText(resolveLocalizedText(nextStoryObj.markerLabel, storyState.locale), sx, sy - 14);
+          }
         }
       }
     }
