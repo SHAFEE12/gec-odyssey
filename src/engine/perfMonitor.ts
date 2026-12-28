@@ -31,6 +31,15 @@ class PerfMonitor {
 
   public cameraQueryMs = 0;
   public minimapMs = 0;
+  public rendererLifecycle = { active: 0, created: 0, peak: 0, lost: 0, restored: 0 };
+  public rendererMounted(): void {
+    this.rendererLifecycle.created++;
+    this.rendererLifecycle.active++;
+    this.rendererLifecycle.peak = Math.max(this.rendererLifecycle.peak, this.rendererLifecycle.active);
+  }
+  public rendererUnmounted(): void {
+    this.rendererLifecycle.active = Math.max(0, this.rendererLifecycle.active - 1);
+  }
 
   public initTimings: InitTimings = {
     engineInitMs: 0,

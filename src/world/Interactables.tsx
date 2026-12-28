@@ -16,6 +16,8 @@ import { RING_SOCIETY_RIDERS } from '../racing/ringSociety';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { useProgressionStore } from '../missions/progressionStore';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { liveStoryInteractable } from '../story/StoryWorldRuntime';
+import { useStoryStore } from '../story/storyStore';
 
 export interface WorldInteractable extends InteractableInfo {
   position: [number, number, number];
@@ -75,9 +77,9 @@ export const CAMPUS_INTERACTABLES: WorldInteractable[] = [
     prompt: 'Sit on Bench',
     description: 'Resting on the plaza bench. Stamina restored!',
     actionType: 'sit',
-    seatPos: [-18, 0.9, 52],
+    seatPos: [-18, 0.85, 52.16],
     seatYaw: 0,
-    position: [-18, 0.9, 52],
+    position: [-18, 0.85, 52.16],
     radius: 2.8,
     showMarker: true,
   },
@@ -346,11 +348,36 @@ export const Interactables: React.FC = () => {
     const mpState = useMultiplayerStore.getState();
     const isMultiplayer = mpState.mode === 'multiplayer';
 
-    // Suppress prompts while selection/dialogue overlays are open
-    if (state.activeDialogue || useRaceStore.getState().isSelectionOpen) {
+    // Suppress prompts while selection/dialogue/cinematic/combat overlays are open
+    const storyState = useStoryStore.getState();
+    if (
+      state.activeDialogue ||
+      useRaceStore.getState().isSelectionOpen ||
+      storyState.activeDialogue ||
+      storyState.activeCinematic ||
+      storyState.phoneOpen ||
+      storyState.storyCombat.status === 'active'
+    ) {
       if (lastKeyRef.current !== null) {
         lastKeyRef.current = null;
         setActiveInteractable(null);
+      }
+      return;
+    }
+
+    // Story clues & story NPC interactions take clean priority in story mode
+    if (storyState.campaignMode === 'story' && liveStoryInteractable.current) {
+      const si = liveStoryInteractable.current;
+      const key = `story_${si.id}`;
+      if (lastKeyRef.current !== key) {
+        lastKeyRef.current = key;
+        setActiveInteractable({
+          id: si.id,
+          title: si.title,
+          prompt: si.prompt,
+          description: si.description,
+          actionType: 'story',
+        });
       }
       return;
     }
@@ -408,6 +435,21 @@ export const Interactables: React.FC = () => {
         setActiveInteractable(null);
       }
       return;
+    }
+
+    // Fictional sparring trainer beside the playground practice mat.
+    if (!raceActive && !isMultiplayer && state.playerMode === 'ON_FOOT') {
+      const dx = livePlayerTransform.x + 70;
+      const dz = livePlayerTransform.z - 27;
+      if (Math.abs(livePlayerTransform.y) < 2.4 && dx * dx + dz * dz <= 3.5 * 3.5) {
+        const key = 'combat_trainer';
+        if (lastKeyRef.current !== key) {
+          lastKeyRef.current = key;
+          setActiveInteractable({ id: key, title: 'Sparring Trainer', prompt: 'Training',
+            description: 'Practice on the playground mat', actionType: 'combat_trainer' });
+        }
+        return;
+      }
     }
 
     // Check waiting Ring Society club riders at racing hubs (solo mode)

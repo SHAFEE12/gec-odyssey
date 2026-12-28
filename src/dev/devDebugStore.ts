@@ -34,6 +34,7 @@ interface DevDebugState {
   showNpcGraph: boolean;
   showInteractZones: boolean;
   showRacingDiagnostics: boolean;
+  showVehicleContacts: boolean;
   selectedSpawnId: string;
 
   toggleOpen: () => void;
@@ -41,6 +42,7 @@ interface DevDebugState {
   toggleNpcGraph: () => void;
   toggleInteractZones: () => void;
   toggleRacingDiagnostics: () => void;
+  toggleVehicleContacts: () => void;
   setSelectedSpawnId: (id: string) => void;
 }
 
@@ -50,6 +52,7 @@ export const useDevDebugStore = create<DevDebugState>((set) => ({
   showNpcGraph: false,
   showInteractZones: false,
   showRacingDiagnostics: false,
+  showVehicleContacts: false,
   selectedSpawnId: 'badminton',
 
   toggleOpen: () => set((s) => ({ isOpen: !s.isOpen })),
@@ -57,5 +60,6 @@ export const useDevDebugStore = create<DevDebugState>((set) => ({
   toggleNpcGraph: () => set((s) => ({ showNpcGraph: !s.showNpcGraph })),
   toggleInteractZones: () => set((s) => ({ showInteractZones: !s.showInteractZones })),
   toggleRacingDiagnostics: () => set((s) => ({ showRacingDiagnostics: !s.showRacingDiagnostics })),
+  toggleVehicleContacts: () => set((s) => ({ showVehicleContacts: !s.showVehicleContacts })),
   setSelectedSpawnId: (selectedSpawnId) => set({ selectedSpawnId }),
 }));

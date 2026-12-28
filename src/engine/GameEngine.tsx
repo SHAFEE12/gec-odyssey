@@ -21,6 +21,7 @@ import { CAMPUS_ASSET_REGISTRY } from '../assets/campusAssetRegistry';
 import { campusMaterials } from '../assets/campusMaterials';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 import { CAMPUS_NPCS } from '../npc/npcRegistry';
+import { NPC_AVATAR_URLS } from '../npc/npcAvatarSelection';
 import { liveNpcPositions } from '../npc/npcState';
 import { gameEvents } from '../events/gameEvents';
 import { useProgressionStore } from '../missions/progressionStore';
@@ -31,6 +32,13 @@ import { useBadmintonStore } from '../sports/badmintonStore';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { perfMonitor } from './perfMonitor';
+import { useCombatNetwork } from '../multiplayer/combatNetworkStore';
+import { useStoryStore } from '../story/storyStore';
+import { liveStoryInteractable, triggerStoryInteractable } from '../story/StoryWorldRuntime';
+const CombatSceneLazy = React.lazy(() => import('../multiplayer/CombatScene').then(m => ({ default: m.CombatScene })));
+
+const CombatTrainingLabLazy = React.lazy(() =>
+  import('../dev/CombatTrainingLab').then(m => ({ default: m.CombatTrainingLab })));
 
 const FpsSampler: React.FC = () => {
   const { gl } = useThree();
@@ -38,6 +46,7 @@ const FpsSampler: React.FC = () => {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const frames = useRef(0);
   const elapsed = useRef(0);
+  useEffect(() => { perfMonitor.rendererMounted(); return () => perfMonitor.rendererUnmounted(); }, []);
 
   useFrame((_, delta) => {
     perfMonitor.recordFrame(
@@ -60,7 +69,7 @@ const FpsSampler: React.FC = () => {
 };
 
 const SceneLifecycleSignal: React.FC = () => {
-  const { gl, scene, camera } = useThree();
+  const { gl } = useThree();
   const phase = useGameStore((s) => s.phase);
   const setLoadingStage = useGameStore((s) => s.setLoadingStage);
   const setLoadingError = useGameStore((s) => s.setLoadingError);
@@ -99,32 +108,12 @@ const SceneLifecycleSignal: React.FC = () => {
         campusMaterials.getMetalMaterial();
         campusMaterials.getGlassMaterial();
 
-        const optionalUrls = Object.values(CAMPUS_ASSET_REGISTRY)
-          .map((e) => e.modelUrl)
-          .filter((u): u is string => Boolean(u));
-        setLoadingStage(
-          'optional_assets',
-          85,
-          optionalUrls.length > 0 ? 'Loading vehicles and props' : 'Preparing campus geometry'
-        );
-        if (optionalUrls.length > 0) {
-          await Promise.allSettled(
-            optionalUrls.map((url) => fetch(url, { method: 'HEAD' }).catch(() => null))
-          );
-        }
-        if (cancelled) return;
-
-        const tShader0 = performance.now();
+        // Mounted Suspense boundaries load assets on demand. A global compile here
+        // uploads every visible GLB, texture and shader in one peak-memory burst.
         setLoadingStage('shader_prep', 94, 'Finalizing lighting');
-        gl.compile(scene, camera);
-        const shaderCompileMs = Number((performance.now() - tShader0).toFixed(1));
+        const shaderCompileMs = 0;
         const totalToPlayableMs = Number((performance.now() - tStart).toFixed(1));
-        perfMonitor.recordInitTimings({
-          engineInitMs,
-          physicsInitMs,
-          shaderCompileMs,
-          totalToPlayableMs,
-        });
+        perfMonitor.recordInitTimings({ engineInitMs, physicsInitMs, shaderCompileMs, totalToPlayableMs });
         shaderState.current = 'compiled';
       } catch (err) {
         if (!cancelled) {
@@ -139,7 +128,7 @@ const SceneLifecycleSignal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [phase, gl, scene, camera, setLoadingStage, setLoadingError]);
+  }, [phase, gl, setLoadingStage, setLoadingError]);
 
   useFrame(() => {
     if (phase === 'loading' && shaderState.current === 'compiled') {
@@ -152,6 +141,7 @@ const SceneLifecycleSignal: React.FC = () => {
 };
 
 export const GameEngine: React.FC = () => {
+  const combatSceneActive = useCombatNetwork(s => !!s.snapshot && s.snapshot.phase !== 'invited');
   const phase = useGameStore((s) => s.phase);
   const isMapOpen = useGameStore((s) => s.isMapOpen);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
@@ -163,6 +153,7 @@ export const GameEngine: React.FC = () => {
   const masterVolume = useGameStore((s) => s.masterVolume);
   const sfxVolume = useGameStore((s) => s.sfxVolume);
   const ambienceVolume = useGameStore((s) => s.ambienceVolume);
+  const musicVolume = useGameStore((s) => s.musicVolume);
   const isMuted = useGameStore((s) => s.isMuted);
   const interactionToast = useGameStore((s) => s.interactionToast);
 
@@ -194,8 +185,8 @@ export const GameEngine: React.FC = () => {
 
   // Sync audio settings
   useEffect(() => {
-    audioManager.updateSettings({ masterVolume, sfxVolume, ambienceVolume, isMuted });
-  }, [masterVolume, sfxVolume, ambienceVolume, isMuted]);
+    audioManager.updateSettings({ masterVolume, sfxVolume, ambienceVolume, musicVolume, isMuted });
+  }, [masterVolume, sfxVolume, ambienceVolume, musicVolume, isMuted]);
 
   useEffect(() => {
     audioManager.setPlayingState(phase === 'playing');
@@ -326,6 +317,19 @@ export const GameEngine: React.FC = () => {
 
         const item = state.activeInteractable;
         if (!item) return;
+
+        if (item.actionType === 'story' && liveStoryInteractable.current) {
+          inputManager.exitPointerLock();
+          triggerStoryInteractable(liveStoryInteractable.current);
+          return;
+        }
+
+        if (item.actionType === 'combat_trainer' && !isMp && state.playerMode === 'ON_FOOT') {
+          inputManager.exitPointerLock();
+          inputManager.reset();
+          void import('../dev/combatLabStore').then(m => m.useCombatLab.getState().openMenu());
+          return;
+        }
 
         if (item.actionType === 'race_hub') {
           inputManager.exitPointerLock();
@@ -463,6 +467,13 @@ export const GameEngine: React.FC = () => {
           }
         }
       }
+      for (const npcUrl of NPC_AVATAR_URLS) {
+        try {
+          useGLTF.clear(npcUrl);
+        } catch {
+          // ignore clear errors in headless/uninitialized state
+        }
+      }
       // Reset transient session states on unmount (e.g. Return to Main Menu)
       useProgressionStore.getState().cancelRace();
       useProgressionStore.getState().setBenchmarkIsolation(false);
@@ -505,11 +516,18 @@ export const GameEngine: React.FC = () => {
 
   const handleCanvasClick = () => {
     audioManager.unlockAndStart();
+    const storyState = useStoryStore.getState();
     const uiOpen =
       isMapOpen ||
       useRaceStore.getState().isSelectionOpen ||
       useProgressionStore.getState().isJournalOpen ||
-      useGameStore.getState().activeDialogue !== null;
+      useGameStore.getState().activeDialogue !== null ||
+      storyState.phoneOpen ||
+      storyState.activeDialogue !== null ||
+      storyState.activeCinematic !== null ||
+      storyState.chapterSummaryOpen ||
+      storyState.storyCombat.status === 'active' ||
+      storyState.storyCombat.status === 'defeat';
     if (phase === 'playing' && !uiOpen) {
       inputManager.requestPointerLock(containerRef.current);
     }
@@ -556,7 +574,7 @@ export const GameEngine: React.FC = () => {
           </div>
         </div>
       )}
-      <Canvas
+      {!webglContextLost && <Canvas
         key={webglRetryCount}
         shadows={effectiveShadows}
         dpr={effectiveDpr}
@@ -564,9 +582,11 @@ export const GameEngine: React.FC = () => {
           const canvas = gl.domElement;
           canvas.addEventListener('webglcontextlost', (e) => {
             e.preventDefault();
+            perfMonitor.rendererLifecycle.lost++;
             useGameStore.getState().setWebglContextLost(true);
           });
           canvas.addEventListener('webglcontextrestored', () => {
+            perfMonitor.rendererLifecycle.restored++;
             useGameStore.getState().setWebglContextLost(false);
           });
         }}
@@ -582,6 +602,7 @@ export const GameEngine: React.FC = () => {
         <SceneLifecycleSignal />
         <PhysicsWorld>
           <CampusWorld />
+          <React.Suspense fallback={null}><CombatTrainingLabLazy /></React.Suspense>
           <PlayerController
             targetPositionRef={targetPositionRef}
             cameraYawRef={cameraYawRef}
@@ -592,8 +613,9 @@ export const GameEngine: React.FC = () => {
             cameraYawRef={cameraYawRef}
             playerBodyRef={playerBodyRef}
           />
+          {combatSceneActive && <React.Suspense fallback={null}><CombatSceneLazy /></React.Suspense>}
         </PhysicsWorld>
-      </Canvas>
+      </Canvas>}
     </div>
   );
 };

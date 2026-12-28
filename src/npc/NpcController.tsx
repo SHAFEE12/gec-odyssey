@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -14,10 +14,9 @@ import {
   createNeutralPose,
   lerpCharacterPose,
 } from '../character/characterAnimator';
-import {
-  applyPoseToJoints,
-  CharacterJointRefs,
-} from '../character/StylizedCharacterMesh';
+import { AvatarGltfView } from '../character/AvatarGltfView';
+import { createDefaultFacialInput, FacialDriverInput } from '../character/facialAnimationDriver';
+import { createSocialAnimationPlayer } from '../character/socialAnimationPlayer';
 import { isPointNearRingRoad } from '../racing/raceTracks';
 import { liveRaceRuntime } from '../racing/raceStore';
 import { liveTrafficPositions } from '../vehicles/trafficRoutes';
@@ -25,7 +24,7 @@ import { NpcObstacle } from './npcSteering';
 import { createNpcSimState, stepNpcSimState } from './npcSimulation';
 import { liveNpcPositions } from './npcState';
 import { NpcConfig } from './npcTypes';
-import { NpcMesh } from './NpcMesh';
+import { npcAvatarUrl } from './npcAvatarSelection';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 
 interface NpcControllerProps {
@@ -34,23 +33,9 @@ interface NpcControllerProps {
 
 export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const rootRef = useRef<THREE.Group>(null);
-  const bodyRef = useRef<THREE.Group>(null);
-  const leftLegRef = useRef<THREE.Group>(null);
-  const rightLegRef = useRef<THREE.Group>(null);
-  const leftKneeRef = useRef<THREE.Group>(null);
-  const rightKneeRef = useRef<THREE.Group>(null);
-  const leftArmRef = useRef<THREE.Group>(null);
-  const rightArmRef = useRef<THREE.Group>(null);
-
-  const joints: CharacterJointRefs = {
-    bodyRig: bodyRef,
-    leftLeg: leftLegRef,
-    rightLeg: rightLegRef,
-    leftKnee: leftKneeRef,
-    rightKnee: rightKneeRef,
-    leftArm: leftArmRef,
-    rightArm: rightArmRef,
-  };
+  const [showAvatar, setShowAvatar] = useState(false);
+  const avatarVisibleRef = useRef(false);
+  const avatarCheckRef = useRef(0);
 
   const phase = useGameStore((s) => s.phase);
   const mpMode = useMultiplayerStore((s) => s.mode);
@@ -64,6 +49,10 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
 
   const currentPoseRef = useRef(createNeutralPose());
   const targetPoseRef = useRef(createNeutralPose());
+  const facialStateRef = useRef<FacialDriverInput>(createDefaultFacialInput());
+  const lookAtVecRef = useRef(new THREE.Vector3());
+  const socialClipRef = useRef<string | null>(null);
+  const playSocial = React.useMemo(createSocialAnimationPlayer, []);
   const obstaclesScratchRef = useRef<NpcObstacle[]>([]);
   const playersScratchRef = useRef<Array<{ x: number; y: number; z: number }>>([
     { x: 0, y: 0, z: 0 },
@@ -200,6 +189,15 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
     }
 
     const distToPlayer = Math.hypot(livePlayerTransform.x - sim.x, livePlayerTransform.z - sim.z);
+    avatarCheckRef.current += rawDt;
+    if (avatarCheckRef.current >= 0.3) {
+      avatarCheckRef.current = 0;
+      const shouldShow = isTalking || distToPlayer < (avatarVisibleRef.current ? 76 : 70);
+      if (shouldShow !== avatarVisibleRef.current) {
+        avatarVisibleRef.current = shouldShow;
+        setShowAvatar(shouldShow);
+      }
+    }
     const isVisible = distToPlayer < 72 || isTalking;
     const isMidRange = distToPlayer >= 36;
     if (rootRef.current) {
@@ -222,6 +220,29 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
     };
 
     if (!isVisible) return;
+
+    // Distance-gated facial expressions, blinking & eye contact (disabled for distant NPCs)
+    const facialEnabled = isTalking || distToPlayer < 14;
+    if (facialEnabled) {
+      facialStateRef.current.blinkingEnabled = true;
+      facialStateRef.current.emotion = isTalking || isGreeting ? 'warm' : 'neutral';
+      if (isTalking || (isGreeting && distToPlayer < 7.5)) {
+        lookAtVecRef.current.set(
+          livePlayerTransform.x,
+          livePlayerTransform.y + 0.72,
+          livePlayerTransform.z
+        );
+        facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
+      } else {
+        facialStateRef.current.lookAtWorldPos = null;
+      }
+      facialStateRef.current.isSpeaking = isTalking;
+    } else {
+      facialStateRef.current.blinkingEnabled = false;
+      facialStateRef.current.emotion = 'neutral';
+      facialStateRef.current.lookAtWorldPos = null;
+      facialStateRef.current.isSpeaking = false;
+    }
 
     animTimerRef.current += rawDt;
     if (isMidRange && animTimerRef.current < 0.1) return;
@@ -250,25 +271,34 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
 
     const lerpAlpha = 1 - Math.exp(-12 * animDt);
     lerpCharacterPose(currentPoseRef.current, tgt, lerpAlpha);
-    applyPoseToJoints(joints, currentPoseRef.current);
+
+    if (sim.isMoving) {
+      socialClipRef.current = null;
+    } else if (isTalking) {
+      socialClipRef.current = isSitting ? 'sit_talking' : 'social_agreeing';
+    } else if (isGreeting) {
+      socialClipRef.current = 'social_waving';
+    } else if (isSitting) {
+      socialClipRef.current = config.id.length % 2 === 0 ? 'sit_talking' : 'sit_laughing';
+    } else {
+      socialClipRef.current = null;
+    }
   });
 
   const spawnWp = simRef.current;
   return (
     <group ref={rootRef} position={[spawnWp.x, spawnWp.y, spawnWp.z]}>
-      <NpcMesh
-        role={config.role}
-        shirtColor={config.shirtColor}
-        pantsColor={config.pantsColor}
-        skinColor={config.skinColor}
-        bodyRef={bodyRef}
-        leftLegRef={leftLegRef}
-        rightLegRef={rightLegRef}
-        leftKneeRef={leftKneeRef}
-        rightKneeRef={rightKneeRef}
-        leftArmRef={leftArmRef}
-        rightArmRef={rightArmRef}
-      />
+      {showAvatar && (
+        <AvatarGltfView
+          url={npcAvatarUrl(config.id, config.name)}
+          poseRef={currentPoseRef}
+          fallback={null}
+          scale={1.22}
+          animationLod
+          facialStateRef={facialStateRef}
+          afterPose={(root, dt) => playSocial(root, socialClipRef.current, dt)}
+        />
+      )}
     </group>
   );
 };

@@ -142,7 +142,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/ducati_xdiavel_s.glb',
-    transform: { position: [0, 0, 0], scale: [0.78, 0.78, 0.78] },
+    transform: { position: [0, 0, 0], scale: [1.1, 1.1, 1.1] },
     notes: 'Original unmodified Ducati XDiavel S GLB (rigged front steer + wheel rotation bones).',
   },
   'vehicle.motorcycle.sports_bike': {
@@ -151,7 +151,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/sports_bike.glb',
-    transform: { position: [0, 0, 0], scale: [0.9, 0.9, 0.9] },
+    transform: { position: [0, 0, 0], scale: [1.04, 1.04, 1.04] },
     notes: 'Original unmodified Sports Bike GLB.',
   },
   'vehicle.bicycle.gec_cycle': {
@@ -221,7 +221,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/model.glb',
-    transform: { position: [0, 0, 0], scale: [0.94, 0.94, 0.94] },
+    transform: { position: [0, 0, 0], scale: [1.22, 1.22, 1.22] },
     notes: 'User-supplied Avaturn 54-bone rigged human GLB (20.1k tris) driven by CharacterPose bone solver.',
   },
 };

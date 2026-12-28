@@ -35,6 +35,8 @@ import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { evaluatePondVehicleState } from '../world/pondPhysics';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { getStoryCharacter } from '../story/characterRegistry';
+import { useStoryStore } from '../story/storyStore';
 import { ParkedVehicleSpec } from './vehicleTypes';
 
 interface VehicleControllerProps {
@@ -94,7 +96,8 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const phase = useGameStore((s) => s.phase);
   const period = useGameStore((s) => s.clockDisplay.period);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
+  const reducedVehicleMemory = useGameStore((state) => state.lowMemoryMode);
+  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb && !reducedVehicleMemory;
   const isMapOpen = useGameStore((s) => s.isMapOpen);
   const activeVehicleId = useGameStore((s) => s.activeVehicleId);
   const vehicleCameraMode = useGameStore((s) => s.vehicleCameraMode);
@@ -106,6 +109,14 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const isDriven = activeVehicleId === spec.instanceId;
   const isTwoWheel = config.kind === 'motorcycle' || config.kind === 'bicycle';
   const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
+  const sanaPassengerVehicleId = useStoryStore((s) => s.sanaPassengerVehicleId);
+  const sanaDef = getStoryCharacter('char_sana');
+  const storyPassenger =
+    sanaPassengerVehicleId === spec.instanceId &&
+    sanaDef.modelUrl &&
+    (config.kind === 'motorcycle' || config.kind === 'car')
+      ? { modelUrl: sanaDef.modelUrl, scale: sanaDef.scale }
+      : null;
 
   // Nearby-entity lazy GLB loading with hysteresis (prevents eager GPU OOM on distant vehicles)
   const [withinGlbLoadRadius, setWithinGlbLoadRadius] = useState(() => {
@@ -1100,9 +1111,11 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             rlSuspRef={rlSuspRef}
             rrSuspRef={rrSuspRef}
             isDriven={isDriven}
+            hideDriver={isDriven && (vehicleCameraMode === 'cockpit' || vehicleCameraMode === 'bumper')}
             isBraking={dynStateRef.current.isBraking}
             scale={assetEntry.transform.scale?.[0] ?? 0.84}
             yOffset={assetEntry.transform.position[1]}
+            passenger={storyPassenger}
           />
         );
       }
@@ -1135,6 +1148,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           hideRider={isDriven && vehicleCameraMode === 'rider'}
           scale={assetEntry.transform.scale?.[0] ?? 0.78}
           yOffset={assetEntry.transform.position[1]}
+          passenger={storyPassenger}
         />
       );
     }

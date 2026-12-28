@@ -1,6 +1,8 @@
 import { SHARED_DOORS, SHARED_SEATS } from '../shared/multiplayer/campusInteractables';
 import { SharedWeatherMode } from '../shared/multiplayer/types';
+import { CoopStorySnapshot } from '../shared/story/coopStoryTypes';
 import { NpcPlayerRef } from '../src/npc/npcSimulation';
+import { createEmptyCoopStoryState } from './coopStoryManager';
 import { NpcSimManager, RoomNpcSimulation } from './npcSimManager';
 import { ServerPlayerEntity } from './playerManager';
 import { RaceManager, RoomRaceState } from './raceManager';
@@ -19,6 +21,7 @@ export interface RoomWorldState {
   vehicleSim: RoomVehicleSimulation;
   trafficSim: RoomTrafficSimulation;
   race: RoomRaceState;
+  coopStory: CoopStorySnapshot;
   sharedObjectIds: string[];
 }
 
@@ -54,6 +57,7 @@ export class WorldStateManager {
       vehicleSim: this.vehicles.createRoomVehicles(),
       trafficSim: this.traffic.createRoomTraffic(),
       race: this.races.createInitialRaceState(),
+      coopStory: createEmptyCoopStoryState(),
       sharedObjectIds: [...Object.keys(SHARED_DOORS), ...Object.keys(SHARED_SEATS)],
     };
   }

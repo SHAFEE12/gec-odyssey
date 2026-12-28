@@ -8,6 +8,10 @@ import { liveVehicleTransform, useGameStore } from '../state/gameStore';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { perfMonitor } from '../engine/perfMonitor';
+import { combatLab, useCombatLab } from '../dev/combatLabStore';
+import { useCombatNetwork } from '../multiplayer/combatNetworkStore';
+import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { liveCinematicCamera, liveStoryCombatActors } from '../story/cinematicRuntime';
 
 interface CameraControllerProps {
   targetPositionRef: React.MutableRefObject<THREE.Vector3>;
@@ -66,6 +70,43 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       return;
     }
     const dt = Math.min(delta, 0.05);
+
+    if (liveCinematicCamera.active) {
+      desiredCamPos.current.set(...liveCinematicCamera.pos);
+      focusScratch.current.set(...liveCinematicCamera.target);
+      if (liveCinematicCamera.cut) {
+        camera.position.copy(desiredCamPos.current);
+        currentLookAt.current.copy(focusScratch.current);
+        liveCinematicCamera.cut = false;
+        if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - liveCinematicCamera.fov) > 0.05) {
+          camera.fov = liveCinematicCamera.fov;
+          camera.updateProjectionMatrix();
+        }
+      } else {
+        camera.position.lerp(desiredCamPos.current, 1 - Math.exp(-10 * dt));
+        currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-12 * dt));
+        if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - liveCinematicCamera.fov) > 0.05) {
+          camera.fov = THREE.MathUtils.lerp(camera.fov, liveCinematicCamera.fov, 1 - Math.exp(-6 * dt));
+          camera.updateProjectionMatrix();
+        }
+      }
+      camera.up.set(0, 1, 0);
+      camera.lookAt(currentLookAt.current);
+      audioSyncTimer.current += dt;
+      if (audioSyncTimer.current >= 0.05) {
+        audioSyncTimer.current = 0;
+        focusScratch.current.sub(camera.position).normalize();
+        audioManager.setListenerTransform(
+          camera.position.x,
+          camera.position.y,
+          camera.position.z,
+          focusScratch.current.x,
+          focusScratch.current.y,
+          focusScratch.current.z
+        );
+      }
+      return;
+    }
 
     if (phase === 'playing' && !isMapOpen) {
       const input = inputManager.consumeSnapshot();
@@ -191,6 +232,32 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     const target = targetPositionRef.current;
     const lookYOffset = isInVehicle ? 1.18 : 1.44;
     focusScratch.current.set(target.x, target.y + lookYOffset, target.z);
+    const preview = combatLab;
+    const net = useCombatNetwork.getState().snapshot;
+    const me = useMultiplayerStore.getState().localPlayerId;
+    const myFight = net && net.phase !== 'invited' && net.fighters.some(f => f.id === me);
+    const netMe = myFight ? net.fighters.find(f => f.id === me) : null;
+    const netOther = myFight ? net.fighters.find(f => f.id !== me) : null;
+    const combatPlayer = netMe
+      ? { position: { x: netMe.x, y: 0.12, z: netMe.z } }
+      : liveStoryCombatActors.active
+        ? { position: { x: liveStoryCombatActors.playerPos[0], y: liveStoryCombatActors.playerPos[1], z: liveStoryCombatActors.playerPos[2] } }
+        : preview.player;
+    const combatOpponent = netOther
+      ? { position: { x: netOther.x, y: 0.12, z: netOther.z } }
+      : liveStoryCombatActors.active
+        ? { position: { x: liveStoryCombatActors.opponentPos[0], y: liveStoryCombatActors.opponentPos[1], z: liveStoryCombatActors.opponentPos[2] } }
+        : preview.opponent;
+    if (combatPlayer && combatOpponent && !isInVehicle) {
+      const p = combatPlayer.position, o = combatOpponent.position;
+      const locked = netMe || liveStoryCombatActors.active ? true : useCombatLab.getState().lockOn;
+      focusScratch.current.set((p.x + o.x) / 2, p.y + 1.05, (p.z + o.z) / 2);
+      if (locked) {
+        const behind = Math.atan2(p.x - o.x, p.z - o.z) + 0.72;
+        const diff = Math.atan2(Math.sin(behind - yaw.current), Math.cos(behind - yaw.current));
+        yaw.current += diff * (1 - Math.exp(-3 * dt));
+      }
+    }
     currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-16 * dt));
 
     const cosPitch = Math.cos(pitch.current);
@@ -236,6 +303,12 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     }
 
     let baseDist = desiredDistance.current;
+    if (combatPlayer && combatOpponent && !isInVehicle) {
+      baseDist = THREE.MathUtils.clamp(2.55 + Math.hypot(
+        combatPlayer.position.x - combatOpponent.position.x,
+        combatPlayer.position.z - combatOpponent.position.z) * 0.48 +
+        (desiredDistance.current - 5.6) * 0.55, 3.15, 6.2);
+    }
     if (isInVehicle) {
       const speedRatio = Math.min(
         1,
@@ -249,9 +322,13 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       } else if (vehicleCameraMode === 'far') {
         baseDist = 8.8 + speedRatio * 2.1 + brakePull + accelShift;
       } else if (vehicleCameraMode === 'close') {
-        baseDist = 4.2 + speedRatio * 0.9 + brakePull * 0.5 + accelShift * 0.6;
+        baseDist = (liveVehicleTransform.kind === 'bicycle' ? 3.55 : liveVehicleTransform.kind === 'motorcycle' ? 4.05 : 4.2) + speedRatio * 0.9 + brakePull * 0.5 + accelShift * 0.6;
       } else {
-        baseDist = 5.9 + speedRatio * 2.2 + brakePull + accelShift;
+        baseDist = liveVehicleTransform.kind === 'bicycle'
+          ? 4.1 + speedRatio * 0.85 + brakePull + accelShift
+          : liveVehicleTransform.kind === 'motorcycle'
+            ? 4.65 + speedRatio * 1.25 + brakePull + accelShift
+            : 5.9 + speedRatio * 2.2 + brakePull + accelShift;
       }
     }
 
@@ -262,6 +339,10 @@ export const CameraController: React.FC<CameraControllerProps> = ({
         : liveVehicleTransform.kind === 'bicycle'
           ? 4.5
           : 13.5;
+      const recentImpact = combatPlayer && combatOpponent && (
+        liveStoryCombatActors.recentImpact ||
+        preview?.sim?.events.some(event => event.kind === 'hit' || event.kind === 'block' || event.kind === 'parry')
+      );
       const targetFov = isInVehicle
         ? 60 +
           Math.min(
@@ -269,7 +350,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({
             Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
           ) *
             maxBoost
-        : 60;
+        : combatPlayer && combatOpponent ? (recentImpact && !reducedCameraMotion ? 52 : 51) : 60;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.5 * dt));
         camera.updateProjectionMatrix();

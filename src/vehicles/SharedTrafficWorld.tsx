@@ -221,7 +221,8 @@ const SharedTrafficEntity: React.FC<{
 
 export const SharedTrafficWorld: React.FC = () => {
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const useGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
+  const reducedVehicleMemory = useGameStore((state) => state.lowMemoryMode);
+  const useGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb && !reducedVehicleMemory;
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
   const rbRefs = useRef<(RapierRigidBody | null)[]>([]);
   const handlesRef = useRef<(SharedTrafficHandles | null)[]>([]);

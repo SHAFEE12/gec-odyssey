@@ -36,7 +36,7 @@ import { RACE_TRACKS } from '../racing/raceTracks';
 interface SeatedOccupantAvatarProps {
   playerId: string;
   offset: [number, number, number];
-  poseMode: 'ride_bike' | 'ride_moto' | 'sit';
+  poseMode: 'ride_bike' | 'ride_moto' | 'ride_moto_pillion' | 'sit';
   steerPivotRef?: React.RefObject<THREE.Group>;
   pedalCrankRef?: React.RefObject<THREE.Group>;
   isDriver: boolean;
@@ -98,7 +98,7 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
           : elapsedRef.current * 1.3;
       const p = poseRef.current;
       computeCharacterPose(poseMode, cycle, p);
-      if (poseMode === 'ride_moto' && !isDriver) {
+      if (poseMode === 'ride_moto_pillion' || (poseMode === 'ride_moto' && !isDriver)) {
         // Pillion passenger tucks arms comfortably around driver / grab rails with bent elbows
         p.torsoPitch = 0.2;
         p.headPitch = -0.14;
@@ -120,7 +120,7 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
     });
 
     const fallback = (
-      <group scale={[0.9, 0.9, 0.9]}>
+      <group scale={[0.98, 0.98, 0.98]}>
         <StylizedCharacterMesh appearance={appearance} joints={joints} castShadow={false} />
       </group>
     );
@@ -131,7 +131,7 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
           <AvatarGltfView
             url={playerAvatarAsset.modelUrl}
             poseRef={poseRef}
-            scale={0.9}
+            scale={0.98}
             fallback={fallback}
           />
         ) : (
@@ -164,7 +164,8 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
   const yAxis = useRef(new THREE.Vector3(0, 1, 0));
 
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb;
+  const reducedVehicleMemory = useGameStore((state) => state.lowMemoryMode);
+  const useHighDetailVehicleGlb = QUALITY_PRESETS[graphicsQuality].useHighDetailVehicleGlb && !reducedVehicleMemory;
   const localVehicleId = useMultiplayerStore((s) => s.localVehicleId);
   const updateVehicleTelemetry = useGameStore((s) => s.updateVehicleTelemetry);
   const telemetryTimerRef = useRef(0);

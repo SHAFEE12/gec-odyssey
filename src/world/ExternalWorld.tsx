@@ -76,6 +76,9 @@ const InstancedRoadsideInfrastructure: React.FC = React.memo(() => {
   const armRef = useRef<THREE.InstancedMesh>(null);
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const crownRef = useRef<THREE.InstancedMesh>(null);
+  const crownUpperRef = useRef<THREE.InstancedMesh>(null);
+  const barkPbr = useMemo(() => assetManager.getPbrTextureSet('bark_brown_02', 2, 4, 2), []);
+  const grassPbr = useMemo(() => assetManager.getPbrTextureSet('leafy_grass', 2, 2, 2), []);
 
   const poles = useMemo(() => {
     const arr: { x: number; z: number; rot: number }[] = [];
@@ -133,21 +136,40 @@ const InstancedRoadsideInfrastructure: React.FC = React.memo(() => {
       armRef.current.instanceMatrix.needsUpdate = true;
     }
 
-    if (trunkRef.current && crownRef.current) {
+    if (trunkRef.current && crownRef.current && crownUpperRef.current) {
+      const shades = [
+        new THREE.Color('#4d6f3b'),
+        new THREE.Color('#5a7c45'),
+        new THREE.Color('#426134'),
+        new THREE.Color('#65834b'),
+      ];
       trees.forEach((t, i) => {
-        dummy.position.set(t.x, 1.8 * t.s, t.z);
-        dummy.rotation.set(0, (i * 1.1) % (Math.PI * 2), 0);
+        const yaw = (i * 1.1) % (Math.PI * 2);
+        dummy.position.set(t.x, 1.85 * t.s, t.z);
+        dummy.rotation.set(0, yaw, 0);
         dummy.scale.setScalar(t.s);
         dummy.updateMatrix();
         trunkRef.current!.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(t.x, 4.3 * t.s, t.z);
-        dummy.scale.set(t.s * 1.25, t.s * 1.05, t.s * 1.25);
+        dummy.position.set(t.x + Math.sin(yaw) * 0.28, 4.15 * t.s, t.z + Math.cos(yaw) * 0.28);
+        dummy.rotation.set(0.08, yaw, 0.05);
+        dummy.scale.set(t.s * 1.38, t.s * 0.92, t.s * 1.32);
         dummy.updateMatrix();
         crownRef.current!.setMatrixAt(i, dummy.matrix);
+        crownRef.current!.setColorAt(i, shades[i % shades.length]);
+
+        dummy.position.set(t.x - Math.cos(yaw) * 0.35, 5.15 * t.s, t.z + Math.sin(yaw) * 0.35);
+        dummy.rotation.set(-0.06, yaw + 1.0, -0.04);
+        dummy.scale.set(t.s * 0.98, t.s * 0.85, t.s * 1.02);
+        dummy.updateMatrix();
+        crownUpperRef.current!.setMatrixAt(i, dummy.matrix);
+        crownUpperRef.current!.setColorAt(i, shades[(i + 1) % shades.length]);
       });
       trunkRef.current.instanceMatrix.needsUpdate = true;
       crownRef.current.instanceMatrix.needsUpdate = true;
+      if (crownRef.current.instanceColor) crownRef.current.instanceColor.needsUpdate = true;
+      crownUpperRef.current.instanceMatrix.needsUpdate = true;
+      if (crownUpperRef.current.instanceColor) crownUpperRef.current.instanceColor.needsUpdate = true;
     }
   }, [poles, trees]);
 
@@ -162,12 +184,21 @@ const InstancedRoadsideInfrastructure: React.FC = React.memo(() => {
         <meshStandardMaterial color="#575b61" metalness={0.4} roughness={0.6} />
       </instancedMesh>
       <instancedMesh ref={trunkRef} args={[undefined, undefined, trees.length]} frustumCulled={false}>
-        <cylinderGeometry args={[0.2, 0.34, 3.6, 7]} />
-        <meshStandardMaterial color="#5a4332" roughness={0.94} />
+        <cylinderGeometry args={[0.19, 0.35, 3.7, 7]} />
+        <meshStandardMaterial
+          map={barkPbr.map}
+          normalMap={barkPbr.normalMap ?? undefined}
+          color="#6c523c"
+          roughness={0.94}
+        />
       </instancedMesh>
       <instancedMesh ref={crownRef} args={[undefined, undefined, trees.length]} frustumCulled={false}>
         <dodecahedronGeometry args={[1.95, 1]} />
-        <meshStandardMaterial color="#466838" roughness={0.92} />
+        <meshStandardMaterial map={grassPbr.map} color="#ffffff" roughness={0.94} />
+      </instancedMesh>
+      <instancedMesh ref={crownUpperRef} args={[undefined, undefined, trees.length]} frustumCulled={false}>
+        <dodecahedronGeometry args={[1.65, 1]} />
+        <meshStandardMaterial map={grassPbr.map} color="#ffffff" roughness={0.94} />
       </instancedMesh>
     </group>
   );
@@ -307,6 +338,12 @@ export const ExternalWorld: React.FC = () => {
             <meshStandardMaterial map={roadPbr.map} color={roadColor} roughness={roadRough} metalness={roadMetal} />
           </mesh>
         ))}
+
+        {/* Dirt & gravel turnout spur from East Highway into Old Brick Kiln Yard */}
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[328, 0.022, 28]} receiveShadow>
+          <planeGeometry args={[46, 6.2]} />
+          <meshStandardMaterial map={soilPbr.map} normalMap={soilPbr.normalMap ?? undefined} color="#78654f" roughness={0.96} />
+        </mesh>
       </group>
 
       {/* Highway Direction Signboard at Main Gate Junction */}

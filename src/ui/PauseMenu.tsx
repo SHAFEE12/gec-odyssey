@@ -4,6 +4,7 @@ import { useCharacterStore } from '../character/characterStore';
 import { useProgressionStore } from '../missions/progressionStore';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
+import { useStoryStore } from '../story/storyStore';
 import { SettingsModal } from './SettingsModal';
 
 export const PauseMenu: React.FC = () => {
@@ -16,6 +17,9 @@ export const PauseMenu: React.FC = () => {
   const mpMode = useMultiplayerStore((s) => s.mode);
   const setMpModalOpen = useMultiplayerStore((s) => s.setModalOpen);
   const mpModalOpen = useMultiplayerStore((s) => s.modalOpen);
+  const campaignMode = useStoryStore((s) => s.campaignMode);
+  const setPhoneOpen = useStoryStore((s) => s.setPhoneOpen);
+  const recoverToCheckpoint = useStoryStore((s) => s.recoverToCheckpoint);
 
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -23,8 +27,10 @@ export const PauseMenu: React.FC = () => {
   const actions = [
     { id: 'resume', label: 'Resume' },
     ...(mpMode === 'multiplayer' ? [{ id: 'session', label: 'Session & Invite' }] : []),
+    ...(campaignMode === 'story' ? [{ id: 'phone', label: 'Phone' }] : []),
     { id: 'map', label: 'Campus map' },
     { id: 'journal', label: 'Journal' },
+    ...(campaignMode === 'story' ? [{ id: 'checkpoint', label: 'Last checkpoint' }] : []),
     { id: 'character', label: 'Character' },
     { id: 'settings', label: 'Settings' },
     { id: 'respawn', label: 'Return to gate' },
@@ -34,7 +40,13 @@ export const PauseMenu: React.FC = () => {
   const triggerAction = (id: string) => {
     if (id === 'resume') resumeGame();
     else if (id === 'session') setMpModalOpen(true);
-    else if (id === 'map') {
+    else if (id === 'phone') {
+      resumeGame();
+      setPhoneOpen(true);
+    } else if (id === 'checkpoint') {
+      recoverToCheckpoint();
+      resumeGame();
+    } else if (id === 'map') {
       resumeGame();
       setMapOpen(true);
     } else if (id === 'journal') {

@@ -17,6 +17,9 @@ import { useProgressionStore } from '../missions/progressionStore';
 import { COMPETITIVE_RACES, RACE_TRACKS } from '../racing/raceTracks';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { CHAPTER_ONE_KILN_YARD } from '../story/chapterOneData';
+import { findNextChapterObjective } from '../story/storyConditions';
+import { useStoryStore } from '../story/storyStore';
 
 const SIZE = 162;
 const HALF = SIZE / 2;
@@ -234,6 +237,36 @@ export const Minimap: React.FC = () => {
               // User-selected full-map destination pin
               if (dest) {
                 drawEdgeWaypoint(dest.x, dest.z, '#eae7df', true);
+              }
+
+              // Active story objective marker (warm amber distinct from side missions)
+              const storyState = useStoryStore.getState();
+              if (storyState.campaignMode === 'story') {
+                const chapter = storyState.getCurrentChapter();
+                if (chapter) {
+                  const nextStoryObj = findNextChapterObjective(
+                    chapter,
+                    storyState.currentSceneId,
+                    storyState.completedObjectives
+                  );
+                  if (nextStoryObj?.marker) {
+                    drawEdgeWaypoint(nextStoryObj.marker[0], nextStoryObj.marker[1], '#f59e0b', true);
+                  }
+                  if (
+                    storyState.currentSceneId === 'ch1_scene_travel' ||
+                    storyState.currentSceneId === 'ch1_scene_kiln_investigation' ||
+                    storyState.currentSceneId === 'ch1_scene_combat' ||
+                    storyState.currentSceneId === 'ch1_scene_aftermath'
+                  ) {
+                    const kx = (CHAPTER_ONE_KILN_YARD.x - px) * SCALE;
+                    const kz = (CHAPTER_ONE_KILN_YARD.z - pz) * SCALE;
+                    if (Math.hypot(kx, kz) < HALF - 8) {
+                      ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+                      ctx.lineWidth = 1.2;
+                      ctx.strokeRect(kx - 4, kz - 4, 8, 8);
+                    }
+                  }
+                }
               }
 
               // Active mission objective marker

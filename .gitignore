@@ -1,3 +1,7 @@
+# Local combat animation files
+combat-source/
+/src/dev/combat-preview.json
+
 # Dependencies
 node_modules/
 

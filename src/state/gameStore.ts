@@ -126,7 +126,7 @@ export interface InteractableInfo {
   title: string;
   prompt: string;
   description: string;
-  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc' | 'race_hub' | 'club_rider';
+  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc' | 'race_hub' | 'club_rider' | 'combat_trainer' | 'story';
   doorId?: string;
   seatPos?: [number, number, number];
   seatYaw?: number;
@@ -195,6 +195,7 @@ interface PersistedPreferences {
   masterVolume: number;
   sfxVolume: number;
   ambienceVolume: number;
+  musicVolume: number;
   isMuted: boolean;
 }
 
@@ -212,6 +213,7 @@ const DEFAULT_PREFS: PersistedPreferences = {
   masterVolume: 0.7,
   sfxVolume: 0.85,
   ambienceVolume: 0.6,
+  musicVolume: 0.55,
   isMuted: false,
 };
 
@@ -262,6 +264,10 @@ export function parsePreferences(raw: string | null): PersistedPreferences {
         typeof parsed.ambienceVolume === 'number'
           ? Math.min(1, Math.max(0, parsed.ambienceVolume))
           : DEFAULT_PREFS.ambienceVolume,
+      musicVolume:
+        typeof parsed.musicVolume === 'number'
+          ? Math.min(1, Math.max(0, parsed.musicVolume))
+          : DEFAULT_PREFS.musicVolume,
       isMuted: typeof parsed.isMuted === 'boolean' ? parsed.isMuted : DEFAULT_PREFS.isMuted,
     };
   } catch {
@@ -298,6 +304,7 @@ function extractPrefs(state: GameState): PersistedPreferences {
     masterVolume: state.masterVolume,
     sfxVolume: state.sfxVolume,
     ambienceVolume: state.ambienceVolume,
+    musicVolume: state.musicVolume,
     isMuted: state.isMuted,
   };
 }
@@ -370,6 +377,7 @@ export interface GameState extends PersistedPreferences {
   setMasterVolume: (vol: number) => void;
   setSfxVolume: (vol: number) => void;
   setAmbienceVolume: (vol: number) => void;
+  setMusicVolume: (vol: number) => void;
   toggleMute: () => void;
 
   toggleMap: () => void;
@@ -651,6 +659,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       const next = { ...extractPrefs(state), ambienceVolume };
       savePreferences(next);
       return { ambienceVolume };
+    }),
+
+  setMusicVolume: (musicVolume) =>
+    set((state) => {
+      const next = { ...extractPrefs(state), musicVolume };
+      savePreferences(next);
+      return { musicVolume };
     }),
 
   toggleMute: () =>

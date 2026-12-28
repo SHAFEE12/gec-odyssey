@@ -13,6 +13,7 @@ export type CharacterAnimationState =
   | 'land'
   | 'sit'
   | 'ride_moto'
+  | 'ride_moto_pillion'
   | 'ride_bike'
   | 'drive_car'
   | 'badminton_idle'

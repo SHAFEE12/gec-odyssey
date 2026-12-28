@@ -5,6 +5,7 @@ import { ExternalWorld } from './ExternalWorld';
 import { Buildings } from './Buildings';
 import { CampusProps } from './CampusProps';
 import { Interactables } from './Interactables';
+import { TrainingGround } from '../combat/TrainingGround';
 import { InteriorManager } from '../interiors/InteriorManager';
 import { InteriorLighting } from '../interiors/InteriorLighting';
 import { VehicleWorld } from '../vehicles/VehicleWorld';
@@ -16,6 +17,7 @@ import { RacingHubs } from '../racing/RacingHubs';
 import { BadmintonCourtController } from '../sports/BadmintonCourtController';
 import { WeatherSystem } from './WeatherSystem';
 import { RemotePlayerRenderer } from '../multiplayer/RemotePlayerRenderer';
+import { StoryWorldRuntime } from '../story/StoryWorldRuntime';
 
 const DevVisualizersLazy = import.meta.env.DEV
   ? React.lazy(() =>
@@ -32,11 +34,13 @@ export const CampusWorld: React.FC = () => {
       <Buildings />
       <CampusProps />
       <Interactables />
+      <TrainingGround />
       <VehicleWorld />
       <VehicleEffects />
       <NpcWorld />
       <RemotePlayerRenderer />
       <MissionRuntime />
+      <StoryWorldRuntime />
       <RaceWorld />
       <RacingHubs />
       <BadmintonCourtController />

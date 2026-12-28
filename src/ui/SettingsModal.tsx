@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { GraphicsQuality, WeatherMode, useGameStore } from '../state/gameStore';
+import { useStoryStore } from '../story/storyStore';
 
 export type SettingsTab = 'graphics' | 'audio' | 'controls' | 'gameplay' | 'display';
 
@@ -13,6 +14,7 @@ const KEY_BINDINGS: Array<[string, string]> = [
   ['Sprint', 'Shift'],
   ['Jump / Handbrake', 'Space'],
   ['Interact / Mount / Talk', 'E'],
+  ['Smartphone (Story)', 'P'],
   ['Campus Map', 'M'],
   ['Mission Journal', 'J'],
   ['Vehicle Camera', 'C'],
@@ -47,6 +49,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
   const setSfxVolume = useGameStore((s) => s.setSfxVolume);
   const ambienceVolume = useGameStore((s) => s.ambienceVolume);
   const setAmbienceVolume = useGameStore((s) => s.setAmbienceVolume);
+  const musicVolume = useGameStore((s) => s.musicVolume);
+  const setMusicVolume = useGameStore((s) => s.setMusicVolume);
   const isMuted = useGameStore((s) => s.isMuted);
   const toggleMute = useGameStore((s) => s.toggleMute);
 
@@ -56,6 +60,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
   const toggleControls = useGameStore((s) => s.toggleControls);
   const isFullscreen = useGameStore((s) => s.isFullscreen);
   const setFullscreen = useGameStore((s) => s.setFullscreen);
+
+  const storyLocale = useStoryStore((s) => s.locale);
+  const setStoryLocale = useStoryStore((s) => s.setLocale);
+  const subtitlesEnabled = useStoryStore((s) => s.subtitlesEnabled);
+  const setSubtitlesEnabled = useStoryStore((s) => s.setSubtitlesEnabled);
+  const dialogueVolume = useStoryStore((s) => s.dialogueVolume);
+  const setDialogueVolume = useStoryStore((s) => s.setDialogueVolume);
 
   useEffect(() => {
     if (!open) return;
@@ -197,6 +208,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                     <span className="aaa-mono-val">{Math.round(ambienceVolume * 100)}%</span>
                   </div>
                 </div>
+                <div className="aaa-setting-item">
+                  <span>Music volume</span>
+                  <div className="aaa-slider-wrap">
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={musicVolume}
+                      onChange={(e) => setMusicVolume(parseFloat(e.target.value))}
+                    />
+                    <span className="aaa-mono-val">{Math.round(musicVolume * 100)}%</span>
+                  </div>
+                </div>
+                <div className="aaa-setting-item">
+                  <span>Dialogue volume</span>
+                  <div className="aaa-slider-wrap">
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={dialogueVolume}
+                      onChange={(e) => setDialogueVolume(parseFloat(e.target.value))}
+                    />
+                    <span className="aaa-mono-val">{Math.round(dialogueVolume * 100)}%</span>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -273,6 +312,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
                         {s}x
                       </button>
                     ))}
+                  </div>
+                </div>
+                <div className="aaa-setting-item">
+                  <span>Story subtitles</span>
+                  <button
+                    className={`aaa-choice ${subtitlesEnabled ? 'active' : ''}`}
+                    onClick={() => setSubtitlesEnabled(!subtitlesEnabled)}
+                  >
+                    {subtitlesEnabled ? 'Enabled' : 'Hidden'}
+                  </button>
+                </div>
+                <div className="aaa-setting-item">
+                  <span>Story language</span>
+                  <div className="aaa-choice-group">
+                    <button
+                      className={`aaa-choice ${storyLocale === 'en' ? 'active' : ''}`}
+                      onClick={() => setStoryLocale('en')}
+                    >
+                      English
+                    </button>
+                    <button
+                      className={`aaa-choice ${storyLocale === 'hi' ? 'active' : ''}`}
+                      onClick={() => setStoryLocale('hi')}
+                    >
+                      हिन्दी
+                    </button>
                   </div>
                 </div>
               </div>

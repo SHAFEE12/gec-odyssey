@@ -1,4 +1,4 @@
-import React, { Component, Suspense, useEffect, useMemo, useRef } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -13,6 +13,8 @@ import {
 } from '../character/StylizedCharacterMesh';
 import { computeCharacterPose, createNeutralPose } from '../character/characterAnimator';
 import { CharacterPose } from '../character/characterTypes';
+import { trafficRiderAvatarUrl } from '../npc/npcAvatarSelection';
+import { pedalContact, getPassengerContactRig, solveLegContact, solveLimbContact, VehicleContactRig, VehiclePassengerContactRig, VEHICLE_CONTACT_RIGS } from './vehicleContactRig';
 import {
   buildBicycleWheelRig,
   buildCarWheelRig,
@@ -37,6 +39,26 @@ const VehicleContactShadow: React.FC<{ width: number; length: number }> = ({ wid
   );
 };
 
+const VehicleContactMarkers: React.FC<{ rig: VehicleContactRig }> = ({ rig }) => {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    let unsubscribe: (() => void) | undefined;
+    let active = true;
+    void import('../dev/devDebugStore').then(({ useDevDebugStore }) => {
+      if (!active) return;
+      setEnabled(useDevDebugStore.getState().showVehicleContacts);
+      unsubscribe = useDevDebugStore.subscribe((state) => setEnabled(state.showVehicleContacts));
+    });
+    return () => { active = false; unsubscribe?.(); };
+  }, []);
+  if (!import.meta.env.DEV || !enabled) return null;
+  return <group name="vehicle-contact-anchors">
+    {([['seat', rig.seat, '#eab308'], ['left-grip', rig.leftGrip, '#38bdf8'], ['right-grip', rig.rightGrip, '#38bdf8'], ['left-foot', rig.leftFoot, '#fb7185'], ['right-foot', rig.rightFoot, '#fb7185']] as const).map(([name, point, color]) =>
+      <mesh key={name} name={name} position={point}><sphereGeometry args={[0.035, 8, 6]} /><meshBasicMaterial color={color} depthTest={false} /></mesh>)}
+  </group>;
+};
+
 class VehicleGlbErrorBoundary extends Component<
   { fallback: React.ReactNode; children: React.ReactNode },
   { failed: boolean }
@@ -55,12 +77,14 @@ class VehicleGlbErrorBoundary extends Component<
 /* -------------------------------------------------------------------------- */
 export interface SeatedAvatarRiderProps {
   offset: [number, number, number];
-  mode: 'ride_moto' | 'ride_bike';
+  mode: 'ride_moto' | 'ride_bike' | 'drive_car';
   steerPivotRef?: React.RefObject<THREE.Group>;
   pedalCrankRef?: React.RefObject<THREE.Group>;
   armReachDelta?: number;
   lightweight?: boolean;
   shirtColor?: string;
+  contactRig?: VehicleContactRig;
+  vehicleFrameRef?: React.RefObject<THREE.Group>;
 }
 
 export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
@@ -71,6 +95,8 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
   armReachDelta = 0,
   lightweight = false,
   shirtColor,
+  contactRig,
+  vehicleFrameRef,
 }) => {
   const appearance = useCharacterStore((s) => s.appearance);
   const effectiveAppearance = useMemo(
@@ -78,8 +104,52 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     [appearance, shirtColor]
   );
   const playerAvatarAsset = getCampusAsset('character.player.default');
+  const trafficRiderUrl = shirtColor ? trafficRiderAvatarUrl(shirtColor) : null;
   const riderPoseRef = useRef<CharacterPose>(createNeutralPose());
   const elapsedRef = useRef(0);
+  const contactScratch = useRef({ seat: new THREE.Vector3(), hip: new THREE.Vector3(), target: new THREE.Vector3(), pole: new THREE.Vector3(), localSeat: new THREE.Vector3(), localHip: new THREE.Vector3(), root: null as THREE.Object3D | null, hips: null as THREE.Object3D | null });
+  const applyContacts = (root: THREE.Object3D) => {
+    const frame = vehicleFrameRef?.current;
+    const parent = root.parent;
+    if (!contactRig || !frame || !parent) return;
+    const s = contactScratch.current;
+    if (s.root !== root) {
+      s.root = root;
+      s.hips = root.getObjectByName('Hips') ?? null;
+    }
+    if (!s.hips) return;
+    root.updateWorldMatrix(true, true);
+    frame.localToWorld(s.seat.set(...contactRig.seat));
+    s.hips.getWorldPosition(s.hip);
+    s.localSeat.copy(s.seat);
+    s.localHip.copy(s.hip);
+    parent.worldToLocal(s.localSeat);
+    parent.worldToLocal(s.localHip);
+    root.position.add(s.localSeat.sub(s.localHip));
+    root.updateWorldMatrix(true, true);
+
+    const steer = THREE.MathUtils.clamp(steerPivotRef?.current?.rotation.y ?? 0, -0.55, 0.55);
+    for (const side of ['left', 'right'] as const) {
+      const grip = side === 'left' ? contactRig.leftGrip : contactRig.rightGrip;
+      const centerZ = mode === 'ride_bike' ? 0.02 : mode === 'drive_car' ? grip[2] : 0.29;
+      const z = grip[2] - centerZ;
+      s.target.set(grip[0] * Math.cos(steer) + z * Math.sin(steer), grip[1], centerZ + z * Math.cos(steer) - grip[0] * Math.sin(steer));
+      frame.localToWorld(s.target);
+      solveLimbContact(root, side === 'left' ? 'LeftArm' : 'RightArm', side === 'left' ? 'LeftForeArm' : 'RightForeArm', side === 'left' ? 'LeftHand' : 'RightHand', s.target);
+      pedalContact(contactRig, side, pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.2, s.target);
+      if (contactRig.kneeOutset) {
+        // Target the ankle above the pedal/peg so the shoe sole rests on it.
+        s.target.y += 0.06;
+        s.target.z -= 0.045;
+        s.pole.set(contactRig.seat[0] + (side === 'left' ? 1 : -1) * contactRig.kneeOutset,
+          contactRig.seat[1] - 0.24, contactRig.seat[2] + (s.target.z - contactRig.seat[2]) * 0.4);
+        frame.localToWorld(s.pole);
+      }
+      frame.localToWorld(s.target);
+      if (contactRig.kneeOutset) solveLegContact(root, side, s.target, s.pole);
+      else solveLimbContact(root, side === 'left' ? 'LeftUpLeg' : 'RightUpLeg', side === 'left' ? 'LeftLeg' : 'RightLeg', side === 'left' ? 'LeftFoot' : 'RightFoot', s.target);
+    }
+  };
 
   const bodyRigRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Group>(null);
@@ -121,29 +191,137 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     p.torsoRoll = clampedSteer * 0.14;
     p.headYaw = (p.headYaw ?? 0) + clampedSteer * 0.32;
 
-    if (lightweight || !playerAvatarAsset?.modelUrl) {
+    if ((lightweight && !trafficRiderUrl) || (!trafficRiderUrl && !playerAvatarAsset?.modelUrl)) {
       applyPoseToJoints(jointRefs, p);
     }
   });
 
   const fallbackCharacter = (
-    <group position={[0, 0, 0]} scale={[0.9, 0.9, 0.9]}>
+    <group position={[0, 0, 0]} scale={[0.98, 0.98, 0.98]}>
       <StylizedCharacterMesh appearance={effectiveAppearance} joints={jointRefs} castShadow={false} />
     </group>
   );
 
   return (
     <group position={offset}>
-      {!lightweight && playerAvatarAsset?.modelUrl ? (
+      {(trafficRiderUrl || (!lightweight && playerAvatarAsset?.modelUrl)) ? (
         <AvatarGltfView
-          url={playerAvatarAsset.modelUrl}
+          url={trafficRiderUrl ?? playerAvatarAsset!.modelUrl!}
           poseRef={riderPoseRef}
-          scale={0.9}
+          scale={0.98}
           fallback={fallbackCharacter}
+          animationLod={Boolean(trafficRiderUrl)}
+          afterPose={contactRig ? applyContacts : undefined}
         />
       ) : (
         fallbackCharacter
       )}
+    </group>
+  );
+};
+
+export interface VehiclePassengerSpec {
+  modelUrl: string;
+  scale: number;
+}
+
+export const SeatedPassengerRider: React.FC<{
+  passenger: VehiclePassengerSpec;
+  rig: VehiclePassengerContactRig;
+  vehicleFrameRef: React.RefObject<THREE.Group>;
+}> = ({ passenger, rig, vehicleFrameRef }) => {
+  const poseRef = useRef<CharacterPose>(createNeutralPose());
+  const elapsedRef = useRef(0);
+  const contactScratch = useRef({
+    seat: new THREE.Vector3(),
+    hip: new THREE.Vector3(),
+    target: new THREE.Vector3(),
+    pole: new THREE.Vector3(),
+    localSeat: new THREE.Vector3(),
+    localHip: new THREE.Vector3(),
+    root: null as THREE.Object3D | null,
+    hips: null as THREE.Object3D | null,
+  });
+
+  useFrame((_, dt) => {
+    elapsedRef.current += Math.min(dt, 0.05);
+    const p = poseRef.current;
+    computeCharacterPose(rig.poseMode, elapsedRef.current * 1.1, p);
+    p.torsoPitch = rig.torsoPitch;
+    if (rig.poseMode === 'ride_moto_pillion') {
+      p.headPitch = -0.09;
+      p.headYaw = Math.sin(elapsedRef.current * 0.45) * 0.06;
+    } else {
+      p.headYaw = 0.08 + Math.sin(elapsedRef.current * 0.4) * 0.05;
+    }
+  });
+
+  const applyPassengerContacts = (root: THREE.Object3D) => {
+    const frame = vehicleFrameRef.current;
+    const parent = root.parent;
+    if (!frame || !parent) return;
+    const s = contactScratch.current;
+    if (s.root !== root) {
+      s.root = root;
+      s.hips = root.getObjectByName('Hips') ?? null;
+    }
+    if (!s.hips) return;
+
+    root.updateWorldMatrix(true, true);
+    frame.localToWorld(s.seat.set(...rig.seat));
+    s.hips.getWorldPosition(s.hip);
+    s.localSeat.copy(s.seat);
+    s.localHip.copy(s.hip);
+    parent.worldToLocal(s.localSeat);
+    parent.worldToLocal(s.localHip);
+    root.position.add(s.localSeat.sub(s.localHip));
+    root.updateWorldMatrix(true, true);
+
+    for (const side of ['left', 'right'] as const) {
+      const grip = side === 'left' ? rig.leftGrip : rig.rightGrip;
+      s.target.set(grip[0], grip[1], grip[2]);
+      frame.localToWorld(s.target);
+      solveLimbContact(
+        root,
+        side === 'left' ? 'LeftArm' : 'RightArm',
+        side === 'left' ? 'LeftForeArm' : 'RightForeArm',
+        side === 'left' ? 'LeftHand' : 'RightHand',
+        s.target
+      );
+
+      const foot = side === 'left' ? rig.leftFoot : rig.rightFoot;
+      s.target.set(foot[0], foot[1] + 0.055, foot[2] - 0.04);
+      frame.localToWorld(s.target);
+      if (rig.kneeOutset) {
+        s.pole.set(
+          rig.seat[0] + (side === 'left' ? 1 : -1) * rig.kneeOutset,
+          rig.seat[1] - 0.22,
+          rig.seat[2] + (foot[2] - rig.seat[2]) * 0.48
+        );
+        frame.localToWorld(s.pole);
+        solveLegContact(root, side, s.target, s.pole);
+      } else {
+        solveLimbContact(
+          root,
+          side === 'left' ? 'LeftUpLeg' : 'RightUpLeg',
+          side === 'left' ? 'LeftLeg' : 'RightLeg',
+          side === 'left' ? 'LeftFoot' : 'RightFoot',
+          s.target
+        );
+      }
+    }
+  };
+
+  return (
+    <group>
+      <AvatarGltfView
+        url={passenger.modelUrl}
+        poseRef={poseRef}
+        scale={passenger.scale}
+        fallback={null}
+        animationLod
+        afterPose={applyPassengerContacts}
+      />
     </group>
   );
 };
@@ -166,6 +344,7 @@ interface MotorcycleGltfViewProps {
   riderAccentColor?: string;
   scale?: number;
   yOffset?: number;
+  passenger?: VehiclePassengerSpec | null;
 }
 
 const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> = ({
@@ -182,6 +361,7 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   riderAccentColor,
   scale = 0.78,
   yOffset = 0,
+  passenger = null,
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
@@ -291,6 +471,16 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
           armReachDelta={url.includes('sports_bike') ? -0.16 : 0}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
+          contactRig={url.includes('sports_bike') ? VEHICLE_CONTACT_RIGS.sports : VEHICLE_CONTACT_RIGS.xdiavel}
+          vehicleFrameRef={tiltGroupRef}
+        />
+      )}
+      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={url.includes('sports_bike') ? VEHICLE_CONTACT_RIGS.sports : VEHICLE_CONTACT_RIGS.xdiavel} />}
+      {passenger && (
+        <SeatedPassengerRider
+          passenger={passenger}
+          rig={getPassengerContactRig(url, 'motorcycle')}
+          vehicleFrameRef={tiltGroupRef}
         />
       )}
     </group>
@@ -403,8 +593,11 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
           pedalCrankRef={pedalCrankRef}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
+          contactRig={VEHICLE_CONTACT_RIGS.huffy}
+          vehicleFrameRef={tiltGroupRef}
         />
       )}
+      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={VEHICLE_CONTACT_RIGS.huffy} />}
     </group>
   );
 };
@@ -439,6 +632,8 @@ interface CarGltfViewProps {
   animateWheels?: boolean;
   scale?: number;
   yOffset?: number;
+  hideDriver?: boolean;
+  passenger?: VehiclePassengerSpec | null;
 }
 
 const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
@@ -459,6 +654,8 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   animateWheels,
   scale = 0.84,
   yOffset = 0.41,
+  hideDriver = false,
+  passenger = null,
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const gltf = useGLTF(url);
@@ -571,6 +768,25 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
       </group>
       <VehicleContactShadow width={2.4} length={4.8} />
       <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
+      {isDriven && !hideDriver && !url.includes('jeep_wrangler') && (
+        <SeatedAvatarRider
+          offset={[0, 0, 0]}
+          mode="drive_car"
+          steerPivotRef={flWheelPivotRef}
+          contactRig={url.includes('camaro') ? VEHICLE_CONTACT_RIGS.camaro : VEHICLE_CONTACT_RIGS.conceptCar}
+          vehicleFrameRef={tiltGroupRef}
+        />
+      )}
+      {isDriven && !hideDriver && !url.includes('jeep_wrangler') && (
+        <VehicleContactMarkers rig={url.includes('camaro') ? VEHICLE_CONTACT_RIGS.camaro : VEHICLE_CONTACT_RIGS.conceptCar} />
+      )}
+      {passenger && (
+        <SeatedPassengerRider
+          passenger={passenger}
+          rig={getPassengerContactRig(url, 'car')}
+          vehicleFrameRef={tiltGroupRef}
+        />
+      )}
     </group>
   );
 };

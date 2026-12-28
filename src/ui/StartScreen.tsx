@@ -2,18 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { useGameStore } from '../state/gameStore';
 import { useCharacterStore } from '../character/characterStore';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { useStoryStore } from '../story/storyStore';
+import { ChapterSelectModal } from '../story/ChapterSelectModal';
+import { audioManager } from '../audio/audioManager';
 import { SettingsModal } from './SettingsModal';
 import { CreditsModal } from './CreditsModal';
 
-type MenuActionId = 'play' | 'friends' | 'character' | 'settings' | 'credits';
-
-const MENU_ITEMS: { id: MenuActionId; label: string }[] = [
-  { id: 'play', label: 'Play Solo' },
-  { id: 'friends', label: 'Play with Friends' },
-  { id: 'character', label: 'Character' },
-  { id: 'settings', label: 'Settings' },
-  { id: 'credits', label: 'Credits' },
-];
+type MenuActionId =
+  | 'continue_story'
+  | 'new_story'
+  | 'free_roam'
+  | 'friends'
+  | 'chapters'
+  | 'character'
+  | 'settings'
+  | 'credits';
 
 export const StartScreen: React.FC = () => {
   const startGame = useGameStore((s) => s.startGame);
@@ -22,21 +25,59 @@ export const StartScreen: React.FC = () => {
   const setMpModalOpen = useMultiplayerStore((s) => s.setModalOpen);
   const mpModalOpen = useMultiplayerStore((s) => s.modalOpen);
 
+  const hasResumable = useStoryStore((s) => s.hasResumableStory());
+  const startNewStory = useStoryStore((s) => s.startNewStory);
+  const resumeStory = useStoryStore((s) => s.resumeStory);
+  const enterFreeRoam = useStoryStore((s) => s.enterFreeRoam);
+
+  const MENU_ITEMS: { id: MenuActionId; label: string }[] = [
+    ...(hasResumable ? [{ id: 'continue_story' as const, label: 'Continue Story' }] : []),
+    { id: 'new_story', label: hasResumable ? 'New Story' : 'Start Story' },
+    { id: 'free_roam', label: 'Free Roam' },
+    { id: 'friends', label: 'Play with Friends' },
+    { id: 'chapters', label: 'Chapters' },
+    { id: 'character', label: 'Character' },
+    { id: 'settings', label: 'Settings' },
+    { id: 'credits', label: 'Credits' },
+  ];
+
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [chaptersOpen, setChaptersOpen] = useState(false);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [backdropReady, setBackdropReady] = useState(false);
 
   const activate = (id: MenuActionId) => {
-    if (id === 'play') startGame();
-    else if (id === 'friends') setMpModalOpen(true);
-    else if (id === 'character') openCustomizer();
-    else if (id === 'settings') setSettingsOpen(true);
-    else if (id === 'credits') setCreditsOpen(true);
+    audioManager.unlockAndStart();
+    if (id === 'continue_story') {
+      resumeStory();
+      startGame();
+    } else if (id === 'new_story') {
+      if (hasResumable) {
+        setConfirmOverwrite(true);
+      } else {
+        startNewStory('ch1_unknown_call');
+        startGame();
+      }
+    } else if (id === 'free_roam') {
+      enterFreeRoam();
+      startGame();
+    } else if (id === 'friends') {
+      setMpModalOpen(true);
+    } else if (id === 'chapters') {
+      setChaptersOpen(true);
+    } else if (id === 'character') {
+      openCustomizer();
+    } else if (id === 'settings') {
+      setSettingsOpen(true);
+    } else if (id === 'credits') {
+      setCreditsOpen(true);
+    }
   };
 
   useEffect(() => {
-    if (settingsOpen || creditsOpen || isCustomizerOpen || mpModalOpen) return;
+    if (settingsOpen || creditsOpen || chaptersOpen || confirmOverwrite || isCustomizerOpen || mpModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();
@@ -46,7 +87,8 @@ export const StartScreen: React.FC = () => {
         setFocusedIndex((i) => (i - 1 + MENU_ITEMS.length) % MENU_ITEMS.length);
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        activate(MENU_ITEMS[focusedIndex].id);
+        const item = MENU_ITEMS[focusedIndex];
+        if (item) activate(item.id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -94,6 +136,35 @@ export const StartScreen: React.FC = () => {
         </nav>
       </aside>
 
+      {confirmOverwrite && (
+        <div className="aaa-overlay" role="dialog" aria-modal="true" aria-label="Start New Story">
+          <div className="aaa-modal" style={{ width: 'min(400px, 90vw)' }}>
+            <div className="aaa-modal-header">
+              <h2 className="aaa-modal-title">Start New Story</h2>
+            </div>
+            <p className="journal-item-copy" style={{ marginBottom: 18 }}>
+              Replace your active Chapter One checkpoint and begin from the start? Your exploration, racing, and sports records stay intact.
+            </p>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                className="aaa-choice active"
+                onClick={() => {
+                  setConfirmOverwrite(false);
+                  startNewStory('ch1_unknown_call');
+                  startGame();
+                }}
+              >
+                Begin Chapter One
+              </button>
+              <button className="aaa-choice" onClick={() => setConfirmOverwrite(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ChapterSelectModal open={chaptersOpen} onClose={() => setChaptersOpen(false)} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <CreditsModal open={creditsOpen} onClose={() => setCreditsOpen(false)} />
     </div>

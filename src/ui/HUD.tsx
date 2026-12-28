@@ -7,6 +7,9 @@ import { useProgressionStore } from '../missions/progressionStore';
 import { RaceHUD as CompetitiveRaceHUD } from '../racing/RaceHUD';
 import { useRaceStore } from '../racing/raceStore';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { findNextChapterObjective } from '../story/storyConditions';
+import { useStoryStore } from '../story/storyStore';
+import { resolveLocalizedText } from '../story/storyTypes';
 
 const ClockReadout: React.FC = React.memo(() => {
   const formatted = useGameStore((s) => s.clockDisplay.formatted);
@@ -16,11 +19,32 @@ const ClockReadout: React.FC = React.memo(() => {
 const EMPTY_OBJECTIVES: string[] = [];
 
 const MissionLine: React.FC = React.memo(() => {
+  const campaignMode = useStoryStore((s) => s.campaignMode);
+  const currentChapterId = useStoryStore((s) => s.currentChapterId);
+  const currentSceneId = useStoryStore((s) => s.currentSceneId);
+  const storyCompleted = useStoryStore((s) => s.completedObjectives);
+  const locale = useStoryStore((s) => s.locale);
+  const getCurrentChapter = useStoryStore((s) => s.getCurrentChapter);
+
   const status = useProgressionStore((s) => s.missionStatuses[MISSIONS[0].id]);
   const done = useProgressionStore((s) => s.completedObjectives[MISSIONS[0].id]) ?? EMPTY_OBJECTIVES;
   const activeTimeTrial = useProgressionStore((s) => s.activeRace);
   const compRaceState = useRaceStore((s) => s.raceState);
   if (activeTimeTrial || compRaceState === 'COUNTDOWN' || compRaceState === 'RACING') return null;
+
+  if (campaignMode === 'story' && currentChapterId) {
+    const ch = getCurrentChapter();
+    const nextStoryObj = ch ? findNextChapterObjective(ch, currentSceneId, storyCompleted) : null;
+    if (nextStoryObj) {
+      return (
+        <div className="hud-objective story">
+          <span className="hud-obj-dot story" />
+          <span>{resolveLocalizedText(nextStoryObj.label, locale)}</span>
+        </div>
+      );
+    }
+  }
+
   const story = MISSIONS[0];
   if (status === 'COMPLETED') return null;
   const nextObj = story.objectives.find((o) => !done.includes(o.id));
@@ -204,6 +228,12 @@ export const HUD: React.FC = () => {
   const mpParticipants = useMultiplayerStore((s) => s.participants);
   const mpPingMs = useMultiplayerStore((s) => s.pingMs);
   const mpConnectionStatus = useMultiplayerStore((s) => s.connectionStatus);
+  const activeCinematic = useStoryStore((s) => s.activeCinematic);
+  const storyCombatStatus = useStoryStore((s) => s.storyCombat.status);
+
+  if (activeCinematic || storyCombatStatus === 'active') {
+    return null;
+  }
 
   const healthPct = Math.max(0, Math.min(100, (health / maxHealth) * 100));
   const staminaPct = Math.max(0, Math.min(100, (stamina / maxStamina) * 100));
