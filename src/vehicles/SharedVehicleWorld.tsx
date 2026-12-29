@@ -3,7 +3,14 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
+import { avatarFor } from '../../shared/character/avatarCatalog';
 import { AvatarGltfView } from '../character/AvatarGltfView';
+import {
+  alignPelvisToSeat,
+  getAvatarSkeletonProfile,
+  solveFootContactIK,
+  solveHandGripIK,
+} from '../character/ikSolver';
 import { computeCharacterPose, createNeutralPose } from '../character/characterAnimator';
 import { useCharacterStore } from '../character/characterStore';
 import {
@@ -12,6 +19,14 @@ import {
   StylizedCharacterMesh,
 } from '../character/StylizedCharacterMesh';
 import { CharacterAppearance, CharacterPose } from '../character/characterTypes';
+import {
+  computeSteeredGripLocal,
+  getCalibratedVehicleRig,
+  getPassengerContactRig,
+  pedalContact,
+  resolveVehicleRigKey,
+  VehicleContactRig,
+} from './vehicleContactRig';
 import { audioManager } from '../audio/audioManager';
 import {
   livePlayerTransform,
@@ -40,10 +55,12 @@ interface SeatedOccupantAvatarProps {
   steerPivotRef?: React.RefObject<THREE.Group>;
   pedalCrankRef?: React.RefObject<THREE.Group>;
   isDriver: boolean;
+  contactRig?: VehicleContactRig;
+  vehicleFrameRef?: React.RefObject<THREE.Group>;
 }
 
 const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
-  ({ playerId, offset, poseMode, steerPivotRef, pedalCrankRef, isDriver }) => {
+  ({ playerId, offset, poseMode, steerPivotRef, pedalCrankRef, isDriver, contactRig, vehicleFrameRef }) => {
     const localPlayerId = useMultiplayerStore((s) => s.localPlayerId);
     const localAppearance = useCharacterStore((s) => s.appearance);
     const playerAvatarAsset = getCampusAsset('character.player.default');
@@ -65,11 +82,23 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
       };
     }, [playerId, localPlayerId, localAppearance]);
 
+    const avatarUrl = avatarFor(appearance.avatarId).url || playerAvatarAsset?.modelUrl;
     const poseRef = useRef<CharacterPose>(createNeutralPose());
     useMemo(() => {
       computeCharacterPose(poseMode, 0, poseRef.current);
     }, [poseMode]);
     const elapsedRef = useRef(0);
+    const ikScratch = useRef({
+      seatWorld: new THREE.Vector3(),
+      gripLocal: new THREE.Vector3(),
+      gripWorld: new THREE.Vector3(),
+      footLocal: new THREE.Vector3(),
+      footWorld: new THREE.Vector3(),
+      poleLocal: new THREE.Vector3(),
+      poleWorld: new THREE.Vector3(),
+      fwdWorld: new THREE.Vector3(),
+      frameQuat: new THREE.Quaternion(),
+    });
     const bodyRigRef = useRef<THREE.Group>(null);
     const leftLegRef = useRef<THREE.Group>(null);
     const rightLegRef = useRef<THREE.Group>(null);
@@ -98,26 +127,68 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
           : elapsedRef.current * 1.3;
       const p = poseRef.current;
       computeCharacterPose(poseMode, cycle, p);
+      if (contactRig?.posture) {
+        p.torsoPitch = contactRig.posture.torsoPitch;
+        p.headPitch = contactRig.posture.headPitch;
+      }
       if (poseMode === 'ride_moto_pillion' || (poseMode === 'ride_moto' && !isDriver)) {
-        // Pillion passenger tucks arms comfortably around driver / grab rails with bent elbows
         p.torsoPitch = 0.2;
         p.headPitch = -0.14;
-        p.leftArmX = -0.42;
-        p.rightArmX = -0.42;
-        p.leftElbowX = -0.88;
-        p.rightElbowX = -0.88;
-        p.leftArmZ = 0.14;
-        p.rightArmZ = -0.14;
       } else if (isDriver && poseMode !== 'sit') {
         const steer = Math.max(-0.55, Math.min(0.55, steerPivotRef?.current?.rotation.y ?? 0));
-        p.leftArmX += steer * 0.14;
-        p.rightArmX -= steer * 0.14;
-        p.torsoRoll = steer * 0.14;
+        p.torsoRoll = steer * 0.16;
+        p.headYaw = steer * 0.35;
       }
-      if (!playerAvatarAsset?.modelUrl) {
+      if (!avatarUrl) {
         applyPoseToJoints(joints, p);
       }
     });
+
+    const applyOccupantContacts = (root: THREE.Object3D) => {
+      const frame = vehicleFrameRef?.current;
+      if (!contactRig || !frame) return;
+      const profile = getAvatarSkeletonProfile(root);
+      if (!profile.isComplete) return;
+      const s = ikScratch.current;
+      frame.getWorldQuaternion(s.frameQuat);
+      frame.localToWorld(s.seatWorld.set(...contactRig.seat));
+      alignPelvisToSeat(root, profile, s.seatWorld, contactRig.posture?.pelvisClearanceY ?? 0.082, 1.0);
+      const steerRad = THREE.MathUtils.clamp(steerPivotRef?.current?.rotation.y ?? 0, -0.55, 0.55);
+      const kneeOutset = contactRig.kneeOutset ?? 0.2;
+      const elbowOutset = contactRig.posture?.elbowOutset ?? 0.14;
+
+      for (const side of ['left', 'right'] as const) {
+        const sign = side === 'left' ? 1 : -1;
+        if (isDriver) {
+          computeSteeredGripLocal(contactRig, side, steerRad, s.gripLocal);
+        } else {
+          const g = side === 'left' ? contactRig.leftGrip : contactRig.rightGrip;
+          s.gripLocal.set(g[0], g[1], g[2]);
+        }
+        frame.localToWorld(s.gripWorld.copy(s.gripLocal));
+        s.fwdWorld.set(0, poseMode === 'sit' ? 0.2 : -0.15, 1).normalize().applyQuaternion(s.frameQuat);
+        s.poleLocal.set(contactRig.seat[0] + sign * (0.2 + elbowOutset), contactRig.seat[1] + 0.15, contactRig.seat[2] - 0.18);
+        frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+        solveHandGripIK(profile, side, s.gripWorld, s.fwdWorld, s.poleWorld, 0.7, 1.0);
+
+        if (poseMode === 'ride_bike' && contactRig.crank) {
+          pedalContact(contactRig, side, pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.2, s.footLocal);
+        } else {
+          const f = side === 'left' ? contactRig.leftFoot : contactRig.rightFoot;
+          s.footLocal.set(f[0], f[1], f[2]);
+        }
+        frame.localToWorld(s.footWorld.copy(s.footLocal));
+        s.poleLocal.set(
+          contactRig.seat[0] + sign * kneeOutset,
+          contactRig.seat[1] + 0.05,
+          contactRig.seat[2] + (s.footLocal.z - contactRig.seat[2]) * 0.65 + 0.22
+        );
+        frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+        s.fwdWorld.set(0, poseMode === 'sit' ? 0.45 : 0.05, 1).normalize().applyQuaternion(s.frameQuat);
+        const sf = root.scale.y || 1;
+        solveFootContactIK(profile, side, s.footWorld, s.poleWorld, s.fwdWorld, 0.065 * sf, 0.044 * sf, 1.0);
+      }
+    };
 
     const fallback = (
       <group scale={[0.98, 0.98, 0.98]}>
@@ -127,12 +198,13 @@ const SeatedOccupantAvatar: React.FC<SeatedOccupantAvatarProps> = React.memo(
 
     return (
       <group position={offset}>
-        {playerAvatarAsset?.modelUrl ? (
+        {avatarUrl ? (
           <AvatarGltfView
-            url={playerAvatarAsset.modelUrl}
+            url={avatarUrl}
             poseRef={poseRef}
             scale={0.98}
             fallback={fallback}
+            afterPose={contactRig && vehicleFrameRef ? applyOccupantContacts : undefined}
           />
         ) : (
           fallback
@@ -405,6 +477,13 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
   };
 
   const anchors = getVehicleSeatAnchors(config.kind, config.id, assetKey);
+  const driverRig = getCalibratedVehicleRig(
+    resolveVehicleRigKey(assetEntry?.modelUrl ?? assetKey, config.kind)
+  );
+  const passengerRig =
+    config.kind !== 'bicycle' && assetEntry?.modelUrl
+      ? getPassengerContactRig(assetEntry.modelUrl, config.kind)
+      : undefined;
 
   return (
     <>
@@ -423,15 +502,18 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
           {anchors.map((a) => {
             const occupantId = seatMap[a.role];
             if (!occupantId) return null;
+            const useRig = a.role === 'driver' ? driverRig : passengerRig;
             return (
               <SeatedOccupantAvatar
                 key={`${a.role}_${occupantId}`}
                 playerId={occupantId}
-                offset={a.offset}
+                offset={useRig ? [0, 0, 0] : a.offset}
                 poseMode={a.poseMode}
                 steerPivotRef={steerPivotRef}
                 pedalCrankRef={pedalCrankRef}
                 isDriver={a.role === 'driver'}
+                contactRig={useRig}
+                vehicleFrameRef={tiltGroupRef}
               />
             );
           })}

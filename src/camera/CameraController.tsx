@@ -45,6 +45,9 @@ export const CameraController: React.FC<CameraControllerProps> = ({
   const effectiveDistance = useRef(5.6);
   const currentLookAt = useRef(new THREE.Vector3(0, 2, 68));
   const currentRoll = useRef(0);
+  const currentLookYOffset = useRef(1.44);
+  const lastMouseOrbitAge = useRef(2.0);
+  const prevPlayerMode = useRef(playerMode);
   const introElapsed = useRef(0);
   const finishElapsed = useRef(0);
   const shakeClock = useRef(0);
@@ -113,6 +116,11 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       const sens = 0.0024 * mouseSensitivity;
       const ySign = invertY ? -1 : 1;
 
+      if (Math.abs(input.lookDeltaX) > 0.5 || Math.abs(input.lookDeltaY) > 0.5) {
+        lastMouseOrbitAge.current = 0;
+      } else {
+        lastMouseOrbitAge.current = Math.min(10, lastMouseOrbitAge.current + dt);
+      }
       yaw.current -= input.lookDeltaX * sens;
       pitch.current = THREE.MathUtils.clamp(
         pitch.current + input.lookDeltaY * sens * ySign,
@@ -133,6 +141,13 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     const isDriving = playerMode === 'DRIVING';
     const isPassenger = playerMode === 'PASSENGER';
     const isInVehicle = isDriving || isPassenger;
+    if (playerMode !== prevPlayerMode.current) {
+      if (isInVehicle && prevPlayerMode.current === 'ON_FOOT') {
+        // Trigger smooth entry sweep behind vehicle without abrupt snap
+        lastMouseOrbitAge.current = 2.0;
+      }
+      prevPlayerMode.current = playerMode;
+    }
     const isFirstPersonVeh =
       isDriving &&
       (vehicleCameraMode === 'bumper' ||
@@ -228,10 +243,21 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       return;
     }
 
-    // Reset camera up/roll smoothly for chase, passenger & on-foot modes
+    // Smoothly transition vertical camera look-at framing between on-foot and vehicle classes
     const target = targetPositionRef.current;
-    const lookYOffset = isInVehicle ? 1.18 : 1.44;
-    focusScratch.current.set(target.x, target.y + lookYOffset, target.z);
+    const desiredLookY = isInVehicle
+      ? liveVehicleTransform.kind === 'bicycle'
+        ? 1.04
+        : liveVehicleTransform.kind === 'motorcycle'
+          ? 1.08
+          : 1.12
+      : 1.44;
+    currentLookYOffset.current = THREE.MathUtils.lerp(
+      currentLookYOffset.current,
+      desiredLookY,
+      1 - Math.exp(-8 * dt)
+    );
+    focusScratch.current.set(target.x, target.y + currentLookYOffset.current, target.z);
     const preview = combatLab;
     const net = useCombatNetwork.getState().snapshot;
     const me = useMultiplayerStore.getState().localPlayerId;
@@ -290,12 +316,19 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       } else {
         introElapsed.current = 0;
         finishElapsed.current = 0;
-        const behindYaw = liveVehicleTransform.yaw + Math.PI;
-        let yawDiff = behindYaw - yaw.current;
-        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-        yaw.current += yawDiff * Math.min(1, 4.4 * dt);
-        cameraYawRef.current = yaw.current;
+        const absVehSpeed = Math.abs(liveVehicleTransform.speedMs);
+        // Only auto-align camera behind vehicle when moving (or right on entry) after brief mouse-orbit idle
+        if (lastMouseOrbitAge.current > 1.15 && (absVehSpeed > 1.1 || lastMouseOrbitAge.current < 2.6)) {
+          const cornerLead =
+            absVehSpeed > 2.5 ? -liveVehicleTransform.steerAngle * 0.28 : 0;
+          const behindYaw = liveVehicleTransform.yaw + Math.PI + cornerLead;
+          let yawDiff = behindYaw - yaw.current;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          const followRate = absVehSpeed > 1.5 ? 4.2 : 2.6;
+          yaw.current += yawDiff * Math.min(1, followRate * dt);
+          cameraYawRef.current = yaw.current;
+        }
       }
     } else {
       introElapsed.current = 0;
@@ -320,15 +353,15 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       if (isPassenger) {
         baseDist = desiredDistance.current + speedRatio * 1.4;
       } else if (vehicleCameraMode === 'far') {
-        baseDist = 8.8 + speedRatio * 2.1 + brakePull + accelShift;
+        baseDist = (liveVehicleTransform.kind === 'bicycle' ? 6.2 : liveVehicleTransform.kind === 'motorcycle' ? 7.2 : 8.6) + speedRatio * 2.0 + brakePull + accelShift;
       } else if (vehicleCameraMode === 'close') {
-        baseDist = (liveVehicleTransform.kind === 'bicycle' ? 3.55 : liveVehicleTransform.kind === 'motorcycle' ? 4.05 : 4.2) + speedRatio * 0.9 + brakePull * 0.5 + accelShift * 0.6;
+        baseDist = (liveVehicleTransform.kind === 'bicycle' ? 3.2 : liveVehicleTransform.kind === 'motorcycle' ? 3.65 : 4.2) + speedRatio * 0.8 + brakePull * 0.5 + accelShift * 0.6;
       } else {
         baseDist = liveVehicleTransform.kind === 'bicycle'
-          ? 4.1 + speedRatio * 0.85 + brakePull + accelShift
+          ? 3.85 + speedRatio * 0.9 + brakePull + accelShift
           : liveVehicleTransform.kind === 'motorcycle'
-            ? 4.65 + speedRatio * 1.25 + brakePull + accelShift
-            : 5.9 + speedRatio * 2.2 + brakePull + accelShift;
+            ? 4.45 + speedRatio * 1.25 + brakePull + accelShift
+            : 5.8 + speedRatio * 2.1 + brakePull + accelShift;
       }
     }
 

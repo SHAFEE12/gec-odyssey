@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { avatarFor, sanitizeAvatarId } from '../../shared/character/avatarCatalog';
 import {
   BackpackStyle,
   BottomStyle,
@@ -12,6 +13,7 @@ const CHAR_STORAGE_KEY = 'gec_odyssey_character_v1';
 const CHAR_SCHEMA_VERSION = 1;
 
 export const DEFAULT_APPEARANCE: CharacterAppearance = {
+  avatarId: 'original',
   displayName: 'GEC Student',
   gender: 'male',
   hairStyle: 'short',
@@ -45,6 +47,7 @@ export function sanitizeAppearance(raw: unknown): CharacterAppearance {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_APPEARANCE };
   const p = raw as Partial<CharacterAppearance>;
   return {
+    avatarId: sanitizeAvatarId(p.avatarId),
     displayName:
       typeof p.displayName === 'string' && p.displayName.trim().length > 0
         ? p.displayName.trim().slice(0, 20)
@@ -137,5 +140,5 @@ export const useCharacterStore = create<CharacterStoreState>((set) => ({
  * Ensures cinematics, combat, driving, and on-foot gameplay all share the same model.
  */
 export function getSelectedPlayerAvatarUrl(): string {
-  return '/assets/models/model.glb';
+  return avatarFor(useCharacterStore.getState().appearance.avatarId).url;
 }

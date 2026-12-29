@@ -21,6 +21,10 @@ import {
   MotorcycleGltfView,
 } from './VehicleGltfViews';
 import { SAFE_EXIT_MAX_SPEED_MS, VEHICLE_CONFIGS } from './vehicleRegistry';
+import {
+  createVehicleMotionSample,
+  liveVehicleMotionById,
+} from './vehicleAnimationStateMachine';
 import { createEffectiveSurface, resolveCampusSurfaceInto } from './surfacePhysics';
 import {
   computeWorldVelocityXZ,
@@ -162,10 +166,12 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       z: spec.spawnPos[2],
       yaw: spec.spawnYaw,
     };
+    liveVehicleMotionById[spec.instanceId] = createVehicleMotionSample(config.kind);
     return () => {
       delete liveVehiclePositions[spec.instanceId];
+      delete liveVehicleMotionById[spec.instanceId];
     };
-  }, [spec]);
+  }, [spec, config.kind]);
 
   // Helper to silence audio cleanly when leaving or pausing a vehicle
   const resetDynamicState = (yaw: number) => {
@@ -893,6 +899,24 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     liveVehicleTransform.cockpitOffset = config.cockpitOffset ?? [0, 0.72, 0.12];
     liveVehicleTransform.bumperOffset = config.bumperOffset ?? [0, 0.52, 1.38];
 
+    // Zero-allocation live motion sample for rider state machine & IK
+    const motion = liveVehicleMotionById[spec.instanceId];
+    if (motion) {
+      motion.kind = config.kind;
+      motion.speedMs = dyn.speed;
+      motion.maxSpeedMs = config.maxSpeedMs;
+      motion.steerAngle = dyn.steerAngle;
+      motion.leanAngle = dyn.leanAngle;
+      motion.throttleLoad = dyn.throttleLoad;
+      motion.weightTransfer = dyn.weightTransfer;
+      motion.isBraking = dyn.isBraking;
+      motion.isReversing = dyn.isReversing;
+      motion.isPedaling = dyn.isPedaling;
+      motion.crankAngle = dyn.pedalAngle;
+      motion.instabilityTimer = dyn.instabilityTimer;
+      motion.disabledTimer = dyn.disabledTimer;
+    }
+
     // Subtle micro-bob on unpaved grass/soil when moving
     const surfaceBump =
       (surf.id === 'grass' || surf.id === 'soil') && Math.abs(dyn.speed) > 1.2
@@ -935,7 +959,9 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       }
 
       if (tiltGroupRef.current) {
-        tiltGroupRef.current.rotation.z = dyn.leanAngle;
+        // Gentle static lean toward planted left foot when nearly stopped
+        const stopLean = Math.abs(dyn.speed) < 0.85 ? -0.045 * (1 - Math.abs(dyn.speed) / 0.85) : 0;
+        tiltGroupRef.current.rotation.z = dyn.leanAngle + stopLean;
         tiltGroupRef.current.rotation.x = dyn.pitchAngle + groundPitchRef.current;
         tiltGroupRef.current.position.y = -config.halfExtents[1] + surfaceBump;
       }
@@ -1066,7 +1092,9 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             pedalCrankRef={pedalCrankRef}
             isDriven={isDriven}
             hideRider={isDriven && vehicleCameraMode === 'rider'}
+            scale={assetEntry.transform.scale?.[0] ?? 0.0102}
             yOffset={assetEntry.transform.position[1]}
+            vehicleInstanceId={spec.instanceId}
           />
         );
       }
@@ -1113,9 +1141,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             isDriven={isDriven}
             hideDriver={isDriven && (vehicleCameraMode === 'cockpit' || vehicleCameraMode === 'bumper')}
             isBraking={dynStateRef.current.isBraking}
-            scale={assetEntry.transform.scale?.[0] ?? 0.84}
+            scale={assetEntry.transform.scale?.[0] ?? 0.95}
             yOffset={assetEntry.transform.position[1]}
             passenger={storyPassenger}
+            vehicleInstanceId={spec.instanceId}
           />
         );
       }
@@ -1146,9 +1175,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           rearWheelRef={rearWheelRef}
           isDriven={isDriven}
           hideRider={isDriven && vehicleCameraMode === 'rider'}
-          scale={assetEntry.transform.scale?.[0] ?? 0.78}
+          scale={assetEntry.transform.scale?.[0] ?? 0.94}
           yOffset={assetEntry.transform.position[1]}
           passenger={storyPassenger}
+          vehicleInstanceId={spec.instanceId}
         />
       );
     }

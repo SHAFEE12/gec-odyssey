@@ -35,6 +35,8 @@ interface DevDebugState {
   showInteractZones: boolean;
   showRacingDiagnostics: boolean;
   showVehicleContacts: boolean;
+  showVehicleCalibration: boolean;
+  calibrationVersion: number;
   selectedSpawnId: string;
 
   toggleOpen: () => void;
@@ -43,6 +45,8 @@ interface DevDebugState {
   toggleInteractZones: () => void;
   toggleRacingDiagnostics: () => void;
   toggleVehicleContacts: () => void;
+  toggleVehicleCalibration: () => void;
+  bumpCalibrationVersion: () => void;
   setSelectedSpawnId: (id: string) => void;
 }
 
@@ -53,6 +57,8 @@ export const useDevDebugStore = create<DevDebugState>((set) => ({
   showInteractZones: false,
   showRacingDiagnostics: false,
   showVehicleContacts: false,
+  showVehicleCalibration: false,
+  calibrationVersion: 0,
   selectedSpawnId: 'badminton',
 
   toggleOpen: () => set((s) => ({ isOpen: !s.isOpen })),
@@ -61,5 +67,14 @@ export const useDevDebugStore = create<DevDebugState>((set) => ({
   toggleInteractZones: () => set((s) => ({ showInteractZones: !s.showInteractZones })),
   toggleRacingDiagnostics: () => set((s) => ({ showRacingDiagnostics: !s.showRacingDiagnostics })),
   toggleVehicleContacts: () => set((s) => ({ showVehicleContacts: !s.showVehicleContacts })),
+  toggleVehicleCalibration: () =>
+    set((s) => {
+      const next = !s.showVehicleCalibration;
+      return {
+        showVehicleCalibration: next,
+        showVehicleContacts: next,
+      };
+    }),
+  bumpCalibrationVersion: () => set((s) => ({ calibrationVersion: s.calibrationVersion + 1 })),
   setSelectedSpawnId: (selectedSpawnId) => set({ selectedSpawnId }),
 }));

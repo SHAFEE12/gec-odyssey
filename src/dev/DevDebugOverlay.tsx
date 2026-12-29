@@ -10,6 +10,15 @@ import { useBadmintonStore } from '../sports/badmintonStore';
 import { useProgressionStore } from '../missions/progressionStore';
 import { useRaceStore } from '../racing/raceStore';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { useCharacterStore } from '../character/characterStore';
+import { AVATARS } from '../../shared/character/avatarCatalog';
+import {
+  getCalibratedVehicleRig,
+  resetVehicleRigCalibrationOverrides,
+  setVehicleRigCalibrationOverride,
+  VehicleRigKey,
+} from '../vehicles/vehicleContactRig';
+import { liveVehicleIkDebug } from '../vehicles/VehicleGltfViews';
 import {
   BENCHMARK_SCENARIOS,
   BenchmarkFrameSample,
@@ -41,8 +50,15 @@ export const DevDebugOverlay: React.FC = () => {
   const toggleRacingDiagnostics = useDevDebugStore((s) => s.toggleRacingDiagnostics);
   const showVehicleContacts = useDevDebugStore((s) => s.showVehicleContacts);
   const toggleVehicleContacts = useDevDebugStore((s) => s.toggleVehicleContacts);
+  const showVehicleCalibration = useDevDebugStore((s) => s.showVehicleCalibration);
+  const toggleVehicleCalibration = useDevDebugStore((s) => s.toggleVehicleCalibration);
+  const bumpCalibrationVersion = useDevDebugStore((s) => s.bumpCalibrationVersion);
+  const calibrationVersion = useDevDebugStore((s) => s.calibrationVersion);
   const selectedSpawnId = useDevDebugStore((s) => s.selectedSpawnId);
   const setSelectedSpawnId = useDevDebugStore((s) => s.setSelectedSpawnId);
+  const [calRigKey, setCalRigKey] = useState<VehicleRigKey>('xdiavel');
+  const avatarId = useCharacterStore((s) => s.appearance.avatarId ?? 'original');
+  const updateAppearance = useCharacterStore((s) => s.updateAppearance);
 
   const telemetry = useGameStore((s) => s.telemetry);
   const currentInterior = useGameStore((s) => s.currentInterior);
@@ -418,8 +434,120 @@ export const DevDebugOverlay: React.FC = () => {
           <button className={`seg-btn ${showVehicleContacts ? 'active' : ''}`} onClick={toggleVehicleContacts}>
             VEHICLE CONTACTS
           </button>
+          <button className={`seg-btn ${showVehicleCalibration ? 'active' : ''}`} onClick={toggleVehicleCalibration}>
+            CALIBRATE RIG
+          </button>
         </div>
       </div>
+
+      {showVehicleCalibration && (() => {
+        const activeKey: VehicleRigKey = liveVehicleIkDebug.rigKey ?? calRigKey;
+        const rig = getCalibratedVehicleRig(activeKey);
+        const nudge = (field: 'seat' | 'grip' | 'foot' | 'knee' | 'pitch', axis: number, delta: number) => {
+          const next = structuredClone(rig);
+          if (field === 'seat') {
+            const p = [...next.seat] as [number, number, number];
+            p[axis] = Number((p[axis] + delta).toFixed(3));
+            next.seat = p;
+          } else if (field === 'grip') {
+            const lg = [...next.leftGrip] as [number, number, number];
+            const rg = [...next.rightGrip] as [number, number, number];
+            lg[axis] = Number((lg[axis] + delta).toFixed(3));
+            rg[axis] = Number((rg[axis] + (axis === 0 ? -delta : delta)).toFixed(3));
+            next.leftGrip = lg;
+            next.rightGrip = rg;
+          } else if (field === 'foot') {
+            const lf = [...next.leftFoot] as [number, number, number];
+            const rf = [...next.rightFoot] as [number, number, number];
+            lf[axis] = Number((lf[axis] + delta).toFixed(3));
+            rf[axis] = Number((rf[axis] + (axis === 0 ? -delta : delta)).toFixed(3));
+            next.leftFoot = lf;
+            next.rightFoot = rf;
+          } else if (field === 'knee') {
+            next.kneeOutset = Number(Math.max(0.08, (next.kneeOutset ?? 0.2) + delta).toFixed(3));
+          } else if (field === 'pitch' && next.posture) {
+            next.posture = { ...next.posture, torsoPitch: Number((next.posture.torsoPitch + delta).toFixed(3)) };
+          }
+          setVehicleRigCalibrationOverride(activeKey, next);
+          bumpCalibrationVersion();
+        };
+        return (
+          <div className="dev-debug-section" data-cal-ver={calibrationVersion}>
+            <label>Vehicle Calibration ({activeKey})</label>
+            <div style={{ fontSize: 10, color: '#cbd5e1', marginBottom: 4 }}>
+              State: <b>{liveVehicleIkDebug.riderState}</b> • FootDown:{' '}
+              <b>{liveVehicleIkDebug.footDownBlend.toFixed(2)}</b> • StandPedal:{' '}
+              <b>{liveVehicleIkDebug.standingPedalBlend.toFixed(2)}</b>
+            </div>
+            <div style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
+              <select
+                className="dev-select"
+                value={activeKey}
+                onChange={(e) => setCalRigKey(e.target.value as VehicleRigKey)}
+              >
+                {(['xdiavel', 'sports', 'huffy', 'conceptCar', 'camaro', 'jeep'] as const).map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="dev-select"
+                value={avatarId}
+                onChange={(e) => {
+                  const av = AVATARS.find((a) => a.id === e.target.value);
+                  updateAppearance({
+                    avatarId: e.target.value,
+                    gender: av?.gender === 'female' ? 'female' : 'male',
+                  });
+                }}
+              >
+                {AVATARS.map((av) => (
+                  <option key={av.id} value={av.id}>
+                    {av.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div style={{ fontSize: 10, color: '#cbd5e1', display: 'grid', gridTemplateColumns: '1fr auto auto', gap: '3px 6px', alignItems: 'center' }}>
+              <span>Seat Y/Z: [{rig.seat[1].toFixed(3)}, {rig.seat[2].toFixed(3)}]</span>
+              <button className="seg-btn" onClick={() => nudge('seat', 1, -0.01)}>Y-</button>
+              <button className="seg-btn" onClick={() => nudge('seat', 1, 0.01)}>Y+</button>
+              <span>Grip Y/Z: [{rig.leftGrip[1].toFixed(3)}, {rig.leftGrip[2].toFixed(3)}]</span>
+              <button className="seg-btn" onClick={() => nudge('grip', 2, -0.01)}>Z-</button>
+              <button className="seg-btn" onClick={() => nudge('grip', 2, 0.01)}>Z+</button>
+              <span>Foot X/Y: [{rig.leftFoot[0].toFixed(3)}, {rig.leftFoot[1].toFixed(3)}]</span>
+              <button className="seg-btn" onClick={() => nudge('foot', 1, -0.01)}>Y-</button>
+              <button className="seg-btn" onClick={() => nudge('foot', 1, 0.01)}>Y+</button>
+              <span>Knee Outset: {(rig.kneeOutset ?? 0.2).toFixed(3)}</span>
+              <button className="seg-btn" onClick={() => nudge('knee', 0, -0.01)}>-</button>
+              <button className="seg-btn" onClick={() => nudge('knee', 0, 0.01)}>+</button>
+              <span>Torso Pitch: {(rig.posture?.torsoPitch ?? 0).toFixed(2)}</span>
+              <button className="seg-btn" onClick={() => nudge('pitch', 0, -0.03)}>-</button>
+              <button className="seg-btn" onClick={() => nudge('pitch', 0, 0.03)}>+</button>
+            </div>
+            <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
+              <button
+                className="seg-btn"
+                onClick={() => {
+                  resetVehicleRigCalibrationOverrides(activeKey);
+                  bumpCalibrationVersion();
+                }}
+              >
+                RESET
+              </button>
+              <button
+                className="seg-btn active"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(JSON.stringify(rig, null, 2));
+                }}
+              >
+                COPY JSON
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {showRacingDiagnostics && compParticipants.length > 0 && (
         <div className="dev-debug-section">

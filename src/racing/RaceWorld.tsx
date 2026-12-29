@@ -8,6 +8,10 @@ import { useProgressionStore } from '../missions/progressionStore';
 import { MonotonicRaceTimer } from '../missions/raceTimer';
 import { MotorcycleMesh } from '../vehicles/MotorcycleMesh';
 import { MotorcycleGltfView } from '../vehicles/VehicleGltfViews';
+import {
+  createVehicleMotionSample,
+  liveVehicleMotionById,
+} from '../vehicles/vehicleAnimationStateMachine';
 import { VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
 import { createEffectiveSurface, resolveCampusSurfaceInto } from '../vehicles/surfacePhysics';
 import {
@@ -194,6 +198,9 @@ export const RaceWorld: React.FC = () => {
     };
 
     agentsRef.current = agents;
+    for (const a of agents) {
+      liveVehicleMotionById[a.id] = createVehicleMotionSample('motorcycle');
+    }
     timerRef.current.reset();
     hudSyncTimerRef.current = 0;
     lastPrepIdRef.current = activeRaceId;
@@ -491,6 +498,18 @@ export const RaceWorld: React.FC = () => {
       if (a.steerPivotRef.current) a.steerPivotRef.current.rotation.y = a.dyn.steerAngle;
       if (a.frontWheelRef.current) a.frontWheelRef.current.rotation.x = a.dyn.wheelSpin;
       if (a.rearWheelRef.current) a.rearWheelRef.current.rotation.x = a.dyn.wheelSpin;
+      const m = liveVehicleMotionById[a.id];
+      if (m) {
+        m.speedMs = a.dyn.speed;
+        m.maxSpeedMs = vehicleCfg.maxSpeedMs;
+        m.steerAngle = a.dyn.steerAngle;
+        m.leanAngle = a.dyn.leanAngle;
+        m.throttleLoad = a.dyn.throttleLoad;
+        m.weightTransfer = a.dyn.weightTransfer;
+        m.isBraking = a.dyn.isBraking;
+        m.instabilityTimer = a.dyn.instabilityTimer;
+        m.disabledTimer = a.dyn.disabledTimer;
+      }
     }
 
     // 3. Build standings snapshot
@@ -743,8 +762,9 @@ export const RaceWorld: React.FC = () => {
                 showRider
                 lightweightRider
                 riderAccentColor={rider.accentColor}
-                scale={bikeAsset.transform.scale?.[0] ?? 0.78}
+                scale={bikeAsset.transform.scale?.[0] ?? 0.94}
                 yOffset={bikeAsset.transform.position[1]}
+                vehicleInstanceId={`ai_${riderId}_${i}`}
               />
             ) : (
               motoFallback

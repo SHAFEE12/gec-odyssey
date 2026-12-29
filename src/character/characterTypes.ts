@@ -20,6 +20,7 @@ export type CharacterAnimationState =
   | 'badminton_swing';
 
 export interface CharacterAppearance {
+  avatarId?: string;
   displayName: string;
   gender: CharacterGender;
   hairStyle: HairStyle;

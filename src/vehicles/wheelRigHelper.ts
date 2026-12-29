@@ -244,6 +244,23 @@ export function buildCarWheelRig(cloned: THREE.Object3D, url: string): WheelPivo
     rig.frSusp = fr.susp;
     rig.rlSusp = rl.susp;
     rig.rrSusp = rr.susp;
+
+    // Group Camaro steering wheel meshes into a column-aligned pivot
+    const swParts = [
+      cloned.getObjectByName('che_camaroz28_79_cockpit_steering_wheel_bump_plastic__bump_plastic_0')!,
+      cloned.getObjectByName('che_camaroz28_79_cockpit_steering_wheel_bump_plastic2__bump_plastic2_0')!,
+      cloned.getObjectByName('che_camaroz28_79_cockpit_steering_wheel_plastic__plastic_0')!,
+    ].filter(Boolean);
+    if (swParts.length > 0) {
+      const swBox = getWorldBoxInRoot(cloned, swParts);
+      const swCenter = swBox.getCenter(new THREE.Vector3());
+      const swPivot = new THREE.Group();
+      swPivot.position.copy(swCenter);
+      cloned.add(swPivot);
+      cloned.updateMatrixWorld(true);
+      for (const p of swParts) swPivot.attach(p);
+      rig.steeringWheel = swPivot;
+    }
     return rig;
   }
 
@@ -305,6 +322,28 @@ export function buildCarWheelRig(cloned: THREE.Object3D, url: string): WheelPivo
   rig.frSusp = fr.susp;
   rig.rlSusp = rl.susp;
   rig.rrSusp = rr.susp;
+
+  // Group CarConcept steering wheel / handles into a column-aligned pivot
+  const swParts = [
+    'InteriorSteeringWheel01',
+    'InteriorSteeringWheel02',
+    'InteriorSteeringWheel03',
+    'InteriorSteeringWheel04',
+    'InteriorSteeringEmblem',
+    'InteriorSteeringHandleL',
+    'InteriorSteeringHandleR',
+  ]
+    .map((n) => cloned.getObjectByName(n))
+    .filter((o): o is THREE.Object3D => Boolean(o));
+  if (swParts.length > 0) {
+    const swCenter = getWorldBoxInRoot(cloned, [swParts[0]]).getCenter(new THREE.Vector3());
+    const swPivot = new THREE.Group();
+    swPivot.position.copy(swCenter);
+    cloned.add(swPivot);
+    cloned.updateMatrixWorld(true);
+    for (const p of swParts) swPivot.attach(p);
+    rig.steeringWheel = swPivot;
+  }
   return rig;
 }
 
