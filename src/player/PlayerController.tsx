@@ -14,6 +14,7 @@ import {
 import { resolveCampusZone } from '../world/campusLayout';
 import { evaluatePondPlayerState } from '../world/pondPhysics';
 import { useBadmintonStore } from '../sports/badmintonStore';
+import { avatarFor } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
@@ -651,6 +652,7 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   });
 
   const playerAvatarAsset = getCampusAsset('character.player.default');
+  const selectedAvatarUrl = avatarFor(appearance.avatarId).url || playerAvatarAsset?.modelUrl;
   const fight = useCombatNetwork(s => s.snapshot);
   const localCombatId = useMultiplayerStore(s => s.localPlayerId);
   const proceduralFallback = <StylizedCharacterMesh appearance={appearance} joints={joints} />;
@@ -672,11 +674,11 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
         visible={playerMode !== 'DRIVING' && playerMode !== 'PASSENGER' &&
           !(fight && fight.phase !== 'invited' && fight.fighters.some(f => f.id === localCombatId))}
       >
-        {playerAvatarAsset?.modelUrl ? (
+        {selectedAvatarUrl ? (
           <AvatarGltfView
-            url={playerAvatarAsset.modelUrl}
+            url={selectedAvatarUrl}
             poseRef={currentPose}
-            scale={playerAvatarAsset.transform.scale?.[0] ?? 0.94}
+            scale={playerAvatarAsset?.transform.scale?.[0] ?? 0.98}
             fallback={proceduralFallback}
           />
         ) : (

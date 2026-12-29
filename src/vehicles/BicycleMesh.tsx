@@ -1,6 +1,7 @@
 import React from 'react';
 import * as THREE from 'three';
 import { SeatedAvatarRider } from './VehicleGltfViews';
+import { PROCEDURAL_VEHICLE_CONTACT_RIGS } from './vehicleContactRig';
 
 interface BicycleMeshProps {
   accentColor: string;
@@ -117,14 +118,17 @@ export const BicycleMesh: React.FC<BicycleMeshProps> = ({
         </mesh>
       </group>
 
-      {/* Seated Avatar Rider (uses player's rigged GLB with pedal sync) */}
+      {/* Seated Avatar Rider (uses player's rigged GLB with pedal IK sync) */}
       {isDriven && (
         <group ref={riderRef}>
           <SeatedAvatarRider
-            offset={[0, 0.14, -0.22]}
+            offset={[0, 0, 0]}
             mode="ride_bike"
             steerPivotRef={steerPivotRef}
             pedalCrankRef={pedalCrankRef}
+            contactRig={PROCEDURAL_VEHICLE_CONTACT_RIGS.bicycle}
+            vehicleFrameRef={tiltGroupRef}
+            isDriven
           />
         </group>
       )}

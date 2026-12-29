@@ -20,6 +20,10 @@ import {
   MotorcycleGltfView,
 } from './VehicleGltfViews';
 import {
+  createVehicleMotionSample,
+  liveVehicleMotionById,
+} from './vehicleAnimationStateMachine';
+import {
   createTrafficAgent,
   INITIAL_TRAFFIC_SEEDS,
   liveTrafficPositions,
@@ -163,8 +167,9 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                   isDriven={false}
                   animateWheels
                   isBraking={false}
-                  scale={assetEntry.transform.scale?.[0] ?? 0.84}
+                  scale={assetEntry.transform.scale?.[0] ?? 0.95}
                   yOffset={assetEntry.transform.position[1]}
+                  vehicleInstanceId={agent.id}
                 />
               </group>
               <group ref={lodGroupRef} visible={false}>
@@ -204,8 +209,9 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                   showRider
                   lightweightRider
                   riderAccentColor={agent.accentColor}
-                  scale={assetEntry.transform.scale?.[0] ?? 0.78}
+                  scale={assetEntry.transform.scale?.[0] ?? 0.94}
                   yOffset={assetEntry.transform.position[1]}
+                  vehicleInstanceId={agent.id}
                 />
               </group>
               <group ref={lodGroupRef} visible={false}>
@@ -245,7 +251,9 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                 animateWheels
                 showRider
                 riderAccentColor={agent.accentColor}
+                scale={assetEntry.transform.scale?.[0] ?? 0.0102}
                 yOffset={assetEntry.transform.position[1]}
+                vehicleInstanceId={agent.id}
               />
             </group>
             <group ref={lodGroupRef} visible={false}>
@@ -315,9 +323,13 @@ export const TrafficWorld: React.FC = () => {
   const yAxis = useRef(new THREE.Vector3(0, 1, 0));
 
   useEffect(() => {
+    for (const a of agentsRef.current) {
+      liveVehicleMotionById[a.id] = createVehicleMotionSample(a.kind);
+    }
     return () => {
       for (const a of agentsRef.current) {
         delete liveTrafficPositions[a.id];
+        delete liveVehicleMotionById[a.id];
       }
       audioManager.updateNearestTrafficAudio(false, 999, 0);
     };
@@ -402,6 +414,17 @@ export const TrafficWorld: React.FC = () => {
         speedMs: a.speedMs,
         kind: a.kind,
       };
+      const m = liveVehicleMotionById[a.id];
+      if (m) {
+        m.kind = a.kind;
+        m.speedMs = a.speedMs;
+        m.steerAngle = a.steerAngle;
+        m.leanAngle = a.kind === 'car' ? 0 : THREE.MathUtils.clamp(-a.steerAngle * 0.55 * Math.min(1, a.speedMs / 10), -0.32, 0.32);
+        m.throttleLoad = a.speedMs > 1 ? 0.5 : 0;
+        m.isBraking = a.speedMs < 0.8;
+        m.isPedaling = a.kind === 'bicycle' && a.speedMs > 0.4;
+        m.crankAngle = a.wheelSpin * 0.68;
+      }
 
       const dist = Math.hypot(a.x - refX, a.z - refZ);
       if (a.kind !== 'bicycle' && dist < nearestDist) {

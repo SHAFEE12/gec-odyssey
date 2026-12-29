@@ -142,8 +142,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/ducati_xdiavel_s.glb',
-    transform: { position: [0, 0, 0], scale: [1.1, 1.1, 1.1] },
-    notes: 'Original unmodified Ducati XDiavel S GLB (rigged front steer + wheel rotation bones).',
+    transform: { position: [0, 0, 0], scale: [0.94, 0.94, 0.94] },
+    notes: 'Original unmodified Ducati XDiavel S GLB (rigged front steer + wheel rotation bones), calibrated to real 1.52m wheelbase & 0.75m seat height.',
   },
   'vehicle.motorcycle.sports_bike': {
     id: 'vehicle.motorcycle.sports_bike',
@@ -151,8 +151,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/sports_bike.glb',
-    transform: { position: [0, 0, 0], scale: [1.04, 1.04, 1.04] },
-    notes: 'Original unmodified Sports Bike GLB.',
+    transform: { position: [0, 0, 0], scale: [0.96, 0.96, 0.96] },
+    notes: 'Original unmodified Sports Bike GLB calibrated to real sportbike proportions.',
   },
   'vehicle.bicycle.gec_cycle': {
     id: 'vehicle.bicycle.gec_cycle',
@@ -160,8 +160,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/huffy_del_lusso.glb',
-    transform: { position: [0, 0.01, 0], scale: [0.0095, 0.0095, 0.0095] },
-    notes: 'Original unmodified Huffy Del Lusso GLB (cm-scale 0.0095).',
+    transform: { position: [0, 0.007, 0], scale: [0.0102, 0.0102, 0.0102] },
+    notes: 'Original unmodified Huffy Del Lusso GLB (cm-scale 0.0102, 26-inch 0.68m wheel diameter).',
   },
   'vehicle.car.gec_hatch': {
     id: 'vehicle.car.gec_hatch',
@@ -169,8 +169,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/vehicles/sports_car.glb',
-    transform: { position: [0, 0.135, 0], scale: [0.84, 0.84, 0.84] },
-    notes: 'Original unmodified Khronos CarConcept.glb (CC-BY 4.0) with clearcoat metallic paint, interior & named wheel nodes.',
+    transform: { position: [0, 0.152, 0], scale: [0.95, 0.95, 0.95] },
+    notes: 'Original unmodified Khronos CarConcept.glb (CC-BY 4.0) calibrated for full cabin head clearance.',
   },
   'vehicle.car.camaro_z28': {
     id: 'vehicle.car.camaro_z28',
@@ -178,8 +178,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/1979_chevrolet_camaro_z28.glb',
-    transform: { position: [0, 0.17, 0], scale: [0.82, 0.82, 0.82] },
-    notes: 'Original unmodified 1979 Camaro Z28 GLB (named rim/tire nodes).',
+    transform: { position: [0, 0.198, 0], scale: [0.95, 0.95, 0.95] },
+    notes: 'Original unmodified 1979 Camaro Z28 GLB (named rim/tire nodes) calibrated to real muscle car dimensions.',
   },
   'vehicle.car.jeep_wrangler': {
     id: 'vehicle.car.jeep_wrangler',
@@ -187,8 +187,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/jeep_wrangler_sport_s_1941_2025.glb',
-    transform: { position: [0, 0.02, 0], scale: [0.88, 0.88, 0.88] },
-    notes: 'Original unmodified Jeep Wrangler Sport S GLB.',
+    transform: { position: [0, 0.021, 0], scale: [0.94, 0.94, 0.94] },
+    notes: 'Original unmodified Jeep Wrangler Sport S GLB calibrated to real SUV proportions.',
   },
   'npc.humanoid.default': {
     id: 'npc.humanoid.default',
@@ -221,8 +221,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/model.glb',
-    transform: { position: [0, 0, 0], scale: [1.22, 1.22, 1.22] },
-    notes: 'User-supplied Avaturn 54-bone rigged human GLB (20.1k tris) driven by CharacterPose bone solver.',
+    transform: { position: [0, 0, 0], scale: [0.98, 0.98, 0.98] },
+    notes: 'User-supplied Avaturn 54-bone rigged human GLB (20.1k tris) scaled to realistic ~1.81m human proportions.',
   },
 };
 

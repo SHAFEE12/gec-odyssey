@@ -2,10 +2,18 @@ import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { avatarFor } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { assetManager } from '../assets/assetManager';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
+import {
+  alignPelvisToSeat,
+  AvatarSkeletonProfile,
+  getAvatarSkeletonProfile,
+  solveFootContactIK,
+  solveHandGripIK,
+} from '../character/ikSolver';
 import {
   applyPoseToJoints,
   CharacterJointRefs,
@@ -14,13 +22,75 @@ import {
 import { computeCharacterPose, createNeutralPose } from '../character/characterAnimator';
 import { CharacterPose } from '../character/characterTypes';
 import { trafficRiderAvatarUrl } from '../npc/npcAvatarSelection';
-import { pedalContact, getPassengerContactRig, solveLegContact, solveLimbContact, VehicleContactRig, VehiclePassengerContactRig, VEHICLE_CONTACT_RIGS } from './vehicleContactRig';
+import { liveVehicleTransform } from '../state/gameStore';
+import {
+  computeSteeredGripLocal,
+  getCalibratedVehicleRig,
+  getPassengerContactRig,
+  pedalContact,
+  resolveVehicleRigKey,
+  VehicleContactRig,
+  VehiclePassengerContactRig,
+  VehicleRigKey,
+} from './vehicleContactRig';
+import {
+  createVehicleMotionSample,
+  createVehicleRiderRuntime,
+  liveVehicleMotionById,
+  stepVehicleRiderStateMachine,
+  VehicleMotionSample,
+  VehicleRiderState,
+} from './vehicleAnimationStateMachine';
 import {
   buildBicycleWheelRig,
   buildCarWheelRig,
   buildSportsBikeWheelRig,
   WheelPivotRig,
 } from './wheelRigHelper';
+
+/**
+ * Shared dev-only live IK target snapshot for Vehicle Calibration Overlay.
+ * Pre-allocated structure, updated zero-alloc when Dev Contact Markers are active.
+ */
+export interface LiveVehicleIkDebugSnapshot {
+  active: boolean;
+  vehicleId: string | null;
+  rigKey: VehicleRigKey | null;
+  riderState: VehicleRiderState;
+  footDownBlend: number;
+  standingPedalBlend: number;
+  seatWorld: [number, number, number];
+  leftGripWorld: [number, number, number];
+  rightGripWorld: [number, number, number];
+  leftFootWorld: [number, number, number];
+  rightFootWorld: [number, number, number];
+  leftKneePoleWorld: [number, number, number];
+  rightKneePoleWorld: [number, number, number];
+  hipWorld: [number, number, number];
+  headWorld: [number, number, number];
+  riderRoot: THREE.Object3D | null;
+  vehicleFrame: THREE.Object3D | null;
+}
+
+export const liveVehicleIkDebug: LiveVehicleIkDebugSnapshot = {
+  active: false,
+  vehicleId: null,
+  rigKey: null,
+  riderState: 'STATIONARY_RIDING',
+  footDownBlend: 0,
+  standingPedalBlend: 0,
+  seatWorld: [0, 0, 0],
+  leftGripWorld: [0, 0, 0],
+  rightGripWorld: [0, 0, 0],
+  leftFootWorld: [0, 0, 0],
+  rightFootWorld: [0, 0, 0],
+  leftKneePoleWorld: [0, 0, 0],
+  rightKneePoleWorld: [0, 0, 0],
+  hipWorld: [0, 0, 0],
+  headWorld: [0, 0, 0],
+  riderRoot: null,
+  vehicleFrame: null,
+};
 
 const VehicleContactShadow: React.FC<{ width: number; length: number }> = ({ width, length }) => {
   const shadowTex = useMemo(() => assetManager.getContactShadowTexture(), []);
@@ -39,8 +109,10 @@ const VehicleContactShadow: React.FC<{ width: number; length: number }> = ({ wid
   );
 };
 
-const VehicleContactMarkers: React.FC<{ rig: VehicleContactRig }> = ({ rig }) => {
+const VehicleContactMarkers: React.FC<{ rig: VehicleContactRig; rigKey?: VehicleRigKey }> = ({ rig, rigKey }) => {
   const [enabled, setEnabled] = useState(false);
+  const [, setVersion] = useState(0);
+
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     let unsubscribe: (() => void) | undefined;
@@ -48,15 +120,41 @@ const VehicleContactMarkers: React.FC<{ rig: VehicleContactRig }> = ({ rig }) =>
     void import('../dev/devDebugStore').then(({ useDevDebugStore }) => {
       if (!active) return;
       setEnabled(useDevDebugStore.getState().showVehicleContacts);
-      unsubscribe = useDevDebugStore.subscribe((state) => setEnabled(state.showVehicleContacts));
+      unsubscribe = useDevDebugStore.subscribe((state) => {
+        setEnabled(state.showVehicleContacts);
+        setVersion(state.calibrationVersion ?? 0);
+      });
     });
-    return () => { active = false; unsubscribe?.(); };
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
+
   if (!import.meta.env.DEV || !enabled) return null;
-  return <group name="vehicle-contact-anchors">
-    {([['seat', rig.seat, '#eab308'], ['left-grip', rig.leftGrip, '#38bdf8'], ['right-grip', rig.rightGrip, '#38bdf8'], ['left-foot', rig.leftFoot, '#fb7185'], ['right-foot', rig.rightFoot, '#fb7185']] as const).map(([name, point, color]) =>
-      <mesh key={name} name={name} position={point}><sphereGeometry args={[0.035, 8, 6]} /><meshBasicMaterial color={color} depthTest={false} /></mesh>)}
-  </group>;
+  const activeRig = rigKey ? getCalibratedVehicleRig(rigKey) : rig;
+  const pts: Array<[string, readonly [number, number, number], string]> = [
+    ['seat', activeRig.seat, '#eab308'],
+    ['left-grip', activeRig.leftGrip, '#38bdf8'],
+    ['right-grip', activeRig.rightGrip, '#38bdf8'],
+    ['left-foot', activeRig.leftFoot, '#fb7185'],
+    ['right-foot', activeRig.rightFoot, '#fb7185'],
+    ['mount-left', activeRig.mountLeft, '#4ade80'],
+    ['mount-right', activeRig.mountRight, '#4ade80'],
+  ];
+  if (activeRig.leftFootDown) pts.push(['left-foot-down', activeRig.leftFootDown, '#c084fc']);
+  if (activeRig.steeringAxis) pts.push(['steer-pivot', activeRig.steeringAxis.pivot, '#f97316']);
+
+  return (
+    <group name="vehicle-contact-anchors">
+      {pts.map(([name, point, color]) => (
+        <mesh key={name} name={name} position={point}>
+          <sphereGeometry args={[0.032, 10, 8]} />
+          <meshBasicMaterial color={color} depthTest={false} />
+        </mesh>
+      ))}
+    </group>
+  );
 };
 
 class VehicleGlbErrorBoundary extends Component<
@@ -73,7 +171,7 @@ class VehicleGlbErrorBoundary extends Component<
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Seated Avatar Rider for Motorcycles & Bicycles (replaces boxy dummy)      */
+/*  Seated Avatar Rider for Motorcycles, Bicycles & Cars                      */
 /* -------------------------------------------------------------------------- */
 export interface SeatedAvatarRiderProps {
   offset: [number, number, number];
@@ -84,7 +182,11 @@ export interface SeatedAvatarRiderProps {
   lightweight?: boolean;
   shirtColor?: string;
   contactRig?: VehicleContactRig;
+  rigKey?: VehicleRigKey;
   vehicleFrameRef?: React.RefObject<THREE.Group>;
+  vehicleInstanceId?: string;
+  isDriven?: boolean;
+  avatarUrlOverride?: string;
 }
 
 export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
@@ -92,11 +194,14 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
   mode,
   steerPivotRef,
   pedalCrankRef,
-  armReachDelta = 0,
   lightweight = false,
   shirtColor,
   contactRig,
+  rigKey,
   vehicleFrameRef,
+  vehicleInstanceId,
+  isDriven = false,
+  avatarUrlOverride,
 }) => {
   const appearance = useCharacterStore((s) => s.appearance);
   const effectiveAppearance = useMemo(
@@ -104,52 +209,37 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     [appearance, shirtColor]
   );
   const playerAvatarAsset = getCampusAsset('character.player.default');
+  const selectedPlayerUrl = avatarFor(appearance.avatarId).url || playerAvatarAsset?.modelUrl;
   const trafficRiderUrl = shirtColor ? trafficRiderAvatarUrl(shirtColor) : null;
-  const riderPoseRef = useRef<CharacterPose>(createNeutralPose());
-  const elapsedRef = useRef(0);
-  const contactScratch = useRef({ seat: new THREE.Vector3(), hip: new THREE.Vector3(), target: new THREE.Vector3(), pole: new THREE.Vector3(), localSeat: new THREE.Vector3(), localHip: new THREE.Vector3(), root: null as THREE.Object3D | null, hips: null as THREE.Object3D | null });
-  const applyContacts = (root: THREE.Object3D) => {
-    const frame = vehicleFrameRef?.current;
-    const parent = root.parent;
-    if (!contactRig || !frame || !parent) return;
-    const s = contactScratch.current;
-    if (s.root !== root) {
-      s.root = root;
-      s.hips = root.getObjectByName('Hips') ?? null;
-    }
-    if (!s.hips) return;
-    root.updateWorldMatrix(true, true);
-    frame.localToWorld(s.seat.set(...contactRig.seat));
-    s.hips.getWorldPosition(s.hip);
-    s.localSeat.copy(s.seat);
-    s.localHip.copy(s.hip);
-    parent.worldToLocal(s.localSeat);
-    parent.worldToLocal(s.localHip);
-    root.position.add(s.localSeat.sub(s.localHip));
-    root.updateWorldMatrix(true, true);
+  const resolvedAvatarUrl = avatarUrlOverride ?? trafficRiderUrl ?? selectedPlayerUrl;
 
-    const steer = THREE.MathUtils.clamp(steerPivotRef?.current?.rotation.y ?? 0, -0.55, 0.55);
-    for (const side of ['left', 'right'] as const) {
-      const grip = side === 'left' ? contactRig.leftGrip : contactRig.rightGrip;
-      const centerZ = mode === 'ride_bike' ? 0.02 : mode === 'drive_car' ? grip[2] : 0.29;
-      const z = grip[2] - centerZ;
-      s.target.set(grip[0] * Math.cos(steer) + z * Math.sin(steer), grip[1], centerZ + z * Math.cos(steer) - grip[0] * Math.sin(steer));
-      frame.localToWorld(s.target);
-      solveLimbContact(root, side === 'left' ? 'LeftArm' : 'RightArm', side === 'left' ? 'LeftForeArm' : 'RightForeArm', side === 'left' ? 'LeftHand' : 'RightHand', s.target);
-      pedalContact(contactRig, side, pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.2, s.target);
-      if (contactRig.kneeOutset) {
-        // Target the ankle above the pedal/peg so the shoe sole rests on it.
-        s.target.y += 0.06;
-        s.target.z -= 0.045;
-        s.pole.set(contactRig.seat[0] + (side === 'left' ? 1 : -1) * contactRig.kneeOutset,
-          contactRig.seat[1] - 0.24, contactRig.seat[2] + (s.target.z - contactRig.seat[2]) * 0.4);
-        frame.localToWorld(s.pole);
-      }
-      frame.localToWorld(s.target);
-      if (contactRig.kneeOutset) solveLegContact(root, side, s.target, s.pole);
-      else solveLimbContact(root, side === 'left' ? 'LeftUpLeg' : 'RightUpLeg', side === 'left' ? 'LeftLeg' : 'RightLeg', side === 'left' ? 'LeftFoot' : 'RightFoot', s.target);
-    }
-  };
+  const riderPoseRef = useRef<CharacterPose>(createNeutralPose());
+  const riderRuntimeRef = useRef(createVehicleRiderRuntime());
+  const fallbackMotionRef = useRef<VehicleMotionSample>(
+    createVehicleMotionSample(
+      mode === 'ride_bike' ? 'bicycle' : mode === 'drive_car' ? 'car' : 'motorcycle'
+    )
+  );
+  const elapsedRef = useRef(0);
+  const profileRef = useRef<AvatarSkeletonProfile | null>(null);
+
+  const scratchRef = useRef({
+    seatLocal: new THREE.Vector3(),
+    seatWorld: new THREE.Vector3(),
+    gripLocal: new THREE.Vector3(),
+    gripWorld: new THREE.Vector3(),
+    footLocal: new THREE.Vector3(),
+    footDownLocal: new THREE.Vector3(),
+    footWorld: new THREE.Vector3(),
+    poleLocal: new THREE.Vector3(),
+    poleWorld: new THREE.Vector3(),
+    fwdLocal: new THREE.Vector3(),
+    fwdWorld: new THREE.Vector3(),
+    shoulderWorld: new THREE.Vector3(),
+    headWorld: new THREE.Vector3(),
+    hipWorld: new THREE.Vector3(),
+    frameQuat: new THREE.Quaternion(),
+  });
 
   const bodyRigRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Group>(null);
@@ -171,30 +261,265 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     []
   );
 
+  const getMotionSample = (): VehicleMotionSample => {
+    if (vehicleInstanceId && liveVehicleMotionById[vehicleInstanceId]) {
+      return liveVehicleMotionById[vehicleInstanceId];
+    }
+    const fm = fallbackMotionRef.current;
+    if (isDriven && liveVehicleTransform.active) {
+      fm.speedMs = liveVehicleTransform.speedMs;
+      fm.maxSpeedMs = liveVehicleTransform.maxSpeedMs;
+      fm.steerAngle = liveVehicleTransform.steerAngle;
+      fm.leanAngle = liveVehicleTransform.leanAngle;
+      fm.weightTransfer = liveVehicleTransform.weightTransfer;
+      fm.isBraking = liveVehicleTransform.isBraking;
+      fm.isReversing = liveVehicleTransform.speedMs < -0.2;
+      fm.isPedaling = mode === 'ride_bike' && Math.abs(liveVehicleTransform.speedMs) > 0.2;
+      fm.crankAngle = pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.2;
+      return fm;
+    }
+    // Traffic / AI cruising riders
+    fm.speedMs = mode === 'ride_bike' ? 4.8 : 11.0;
+    fm.steerAngle = steerPivotRef?.current?.rotation.y ?? 0;
+    fm.leanAngle = -fm.steerAngle * 0.45;
+    fm.isPedaling = mode === 'ride_bike';
+    fm.throttleLoad = 0.55;
+    fm.crankAngle = pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.8;
+    return fm;
+  };
+
   useMemo(() => {
     computeCharacterPose(mode, 0, riderPoseRef.current);
   }, [mode]);
 
   useFrame((_, dt) => {
-    elapsedRef.current += Math.min(dt, 0.05);
-    const cycle =
-      mode === 'ride_bike'
-        ? pedalCrankRef?.current?.rotation.x ?? elapsedRef.current * 4.2
-        : elapsedRef.current * 1.4;
-    const p = riderPoseRef.current;
-    computeCharacterPose(mode, cycle, p);
+    const clampedDt = Math.min(dt, 0.05);
+    elapsedRef.current += clampedDt;
 
-    const steer = steerPivotRef?.current?.rotation.y ?? 0;
-    const clampedSteer = Math.max(-0.55, Math.min(0.55, steer));
-    p.leftArmX += armReachDelta + clampedSteer * 0.14;
-    p.rightArmX += armReachDelta - clampedSteer * 0.14;
-    p.torsoRoll = clampedSteer * 0.14;
-    p.headYaw = (p.headYaw ?? 0) + clampedSteer * 0.32;
+    const activeRig = rigKey ? getCalibratedVehicleRig(rigKey) : contactRig;
+    const motion = getMotionSample();
+    if (pedalCrankRef?.current) {
+      motion.crankAngle = pedalCrankRef.current.rotation.x;
+    }
 
-    if ((lightweight && !trafficRiderUrl) || (!trafficRiderUrl && !playerAvatarAsset?.modelUrl)) {
-      applyPoseToJoints(jointRefs, p);
+    if (activeRig) {
+      const restHipH = profileRef.current?.restHipHeight ?? 0.962;
+      stepVehicleRiderStateMachine(
+        riderRuntimeRef.current,
+        activeRig,
+        motion,
+        elapsedRef.current,
+        clampedDt,
+        restHipH
+      );
+      const p = riderRuntimeRef.current.currentPose;
+      Object.assign(riderPoseRef.current, p);
+    } else {
+      const p = riderPoseRef.current;
+      computeCharacterPose(mode, elapsedRef.current * 1.4, p);
+      const clampedSteer = THREE.MathUtils.clamp(steerPivotRef?.current?.rotation.y ?? 0, -0.55, 0.55);
+      p.torsoRoll = clampedSteer * 0.14;
+      p.headYaw = (p.headYaw ?? 0) + clampedSteer * 0.32;
+    }
+
+    if ((lightweight && !trafficRiderUrl) || !resolvedAvatarUrl) {
+      applyPoseToJoints(jointRefs, riderPoseRef.current);
     }
   });
+
+  const applyContacts = (root: THREE.Object3D) => {
+    const activeRig = rigKey ? getCalibratedVehicleRig(rigKey) : contactRig;
+    const frame = vehicleFrameRef?.current;
+    const parent = root.parent;
+    if (!activeRig || !frame || !parent) return;
+
+    const profile = getAvatarSkeletonProfile(root);
+    profileRef.current = profile;
+    if (!profile.isComplete) return;
+
+    const rt = riderRuntimeRef.current;
+    const motion = getMotionSample();
+    const s = scratchRef.current;
+    const posture = activeRig.posture;
+
+    // 1. Align pelvis cleanly onto seat cushion with proportion-aware clearance
+    s.seatLocal.set(
+      activeRig.seat[0],
+      activeRig.seat[1] + rt.pelvisOffsetY,
+      activeRig.seat[2] + rt.pelvisOffsetZ
+    );
+    frame.localToWorld(s.seatWorld.copy(s.seatLocal));
+    alignPelvisToSeat(root, profile, s.seatWorld, posture?.pelvisClearanceY ?? 0.084, 1.0);
+
+    // Guard car cabin roof clearance for taller avatars
+    if (posture?.cabinMaxHeadY && profile.head) {
+      profile.head.getWorldPosition(s.headWorld);
+      frame.worldToLocal(s.headWorld);
+      const headTopEst = s.headWorld.y + 0.15;
+      if (headTopEst > posture.cabinMaxHeadY) {
+        const drop = headTopEst - posture.cabinMaxHeadY;
+        s.seatLocal.y -= drop;
+        frame.localToWorld(s.seatWorld.copy(s.seatLocal));
+        alignPelvisToSeat(root, profile, s.seatWorld, posture.pelvisClearanceY, 1.0);
+      }
+    }
+
+    frame.getWorldQuaternion(s.frameQuat);
+    const steerRad = THREE.MathUtils.clamp(
+      steerPivotRef?.current?.rotation.y ?? motion.steerAngle,
+      -0.55,
+      0.55
+    );
+    const elbowOutset = posture?.elbowOutset ?? 0.14;
+    const kneeOutset = activeRig.kneeOutset ?? 0.2;
+
+    // 2. Solve both arms onto steered handlebar grips / steering wheel rim
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1;
+      computeSteeredGripLocal(activeRig, side, steerRad, s.gripLocal);
+      frame.localToWorld(s.gripWorld.copy(s.gripLocal));
+
+      // Forward palm direction aligned with bar/wheel
+      if (mode === 'drive_car') {
+        s.fwdLocal.set(0, 0.25, 0.97).normalize();
+      } else {
+        s.fwdLocal.set(-sign * 0.16 * Math.sin(steerRad), -0.18, Math.cos(steerRad)).normalize();
+      }
+      s.fwdWorld.copy(s.fwdLocal).applyQuaternion(s.frameQuat);
+
+      // Natural relaxed downward-outward elbow pole behind shoulder
+      const armChain = side === 'left' ? profile.leftArm : profile.rightArm;
+      if (armChain) {
+        armChain.upper.getWorldPosition(s.shoulderWorld);
+        frame.worldToLocal(s.shoulderWorld);
+        s.poleLocal.set(
+          s.shoulderWorld.x + sign * elbowOutset,
+          s.shoulderWorld.y - 0.28,
+          s.shoulderWorld.z - 0.18
+        );
+      } else {
+        s.poleLocal.set(
+          activeRig.seat[0] + sign * (0.22 + elbowOutset),
+          activeRig.seat[1] + 0.18,
+          activeRig.seat[2] - 0.15
+        );
+      }
+      frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+
+      solveHandGripIK(
+        profile,
+        side,
+        s.gripWorld,
+        s.fwdWorld,
+        s.poleWorld,
+        rt.fingerCurl,
+        rt.ikWeight
+      );
+    }
+
+    // 3. Solve both legs onto pedals / footpegs / stationary ground foot-down
+    const crankAngle = pedalCrankRef?.current?.rotation.x ?? motion.crankAngle;
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1;
+      if (mode === 'ride_bike' && activeRig.crank) {
+        pedalContact(activeRig, side, crankAngle, s.footLocal);
+      } else {
+        const fp = side === 'left' ? activeRig.leftFoot : activeRig.rightFoot;
+        s.footLocal.set(fp[0], fp[1], fp[2]);
+      }
+
+      // Blend stationary / stopping / reversing ground foot contact on 2-wheelers
+      if (side === 'left' && activeRig.leftFootDown && rt.footDownBlend > 0.005) {
+        s.footDownLocal.set(...activeRig.leftFootDown);
+        if (rt.state === 'REVERSING') {
+          const stepArc = Math.max(0, Math.sin(rt.reverseWalkPhase));
+          s.footDownLocal.y += stepArc * 0.08;
+          s.footDownLocal.z += Math.cos(rt.reverseWalkPhase) * 0.14;
+        }
+        s.footLocal.lerp(s.footDownLocal, rt.footDownBlend);
+      } else if (
+        side === 'right' &&
+        activeRig.rightFootDown &&
+        rt.state === 'REVERSING' &&
+        mode !== 'drive_car'
+      ) {
+        s.footDownLocal.set(
+          -activeRig.leftFootDown![0],
+          activeRig.leftFootDown![1],
+          activeRig.leftFootDown![2]
+        );
+        const stepArc = Math.max(0, Math.sin(rt.reverseWalkPhase + Math.PI));
+        s.footDownLocal.y += stepArc * 0.08;
+        s.footDownLocal.z += Math.cos(rt.reverseWalkPhase + Math.PI) * 0.14;
+        s.footLocal.lerp(s.footDownLocal, rt.footDownBlend);
+      }
+
+      frame.localToWorld(s.footWorld.copy(s.footLocal));
+
+      // Forward-and-slightly-outward anatomical knee pole
+      const cornerKneeFlare =
+        mode === 'ride_moto' && Math.sign(steerRad) === sign
+          ? Math.abs(steerRad) * 0.14
+          : 0;
+      s.poleLocal.set(
+        s.seatLocal.x + sign * (kneeOutset + cornerKneeFlare),
+        s.seatLocal.y + 0.06,
+        s.seatLocal.z + (s.footLocal.z - s.seatLocal.z) * 0.65 + 0.25
+      );
+      frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+
+      s.fwdLocal.set(0, mode === 'drive_car' ? 0.52 : 0.05, 1).normalize();
+      s.fwdWorld.copy(s.fwdLocal).applyQuaternion(s.frameQuat);
+
+      const scaleFactor = root.scale.y || 1;
+      solveFootContactIK(
+        profile,
+        side,
+        s.footWorld,
+        s.poleWorld,
+        s.fwdWorld,
+        0.066 * scaleFactor,
+        0.044 * scaleFactor,
+        rt.ikWeight
+      );
+
+      if (import.meta.env.DEV && isDriven) {
+        if (side === 'left') {
+          liveVehicleIkDebug.leftFootWorld = [s.footWorld.x, s.footWorld.y, s.footWorld.z];
+          liveVehicleIkDebug.leftKneePoleWorld = [s.poleWorld.x, s.poleWorld.y, s.poleWorld.z];
+        } else {
+          liveVehicleIkDebug.rightFootWorld = [s.footWorld.x, s.footWorld.y, s.footWorld.z];
+          liveVehicleIkDebug.rightKneePoleWorld = [s.poleWorld.x, s.poleWorld.y, s.poleWorld.z];
+        }
+      }
+    }
+
+    if (import.meta.env.DEV && isDriven) {
+      liveVehicleIkDebug.active = true;
+      liveVehicleIkDebug.vehicleId = vehicleInstanceId ?? null;
+      liveVehicleIkDebug.rigKey = rigKey ?? null;
+      liveVehicleIkDebug.riderState = rt.state;
+      liveVehicleIkDebug.footDownBlend = rt.footDownBlend;
+      liveVehicleIkDebug.standingPedalBlend = rt.standingPedalBlend;
+      liveVehicleIkDebug.seatWorld = [s.seatWorld.x, s.seatWorld.y, s.seatWorld.z];
+      computeSteeredGripLocal(activeRig, 'left', steerRad, s.gripLocal);
+      frame.localToWorld(s.gripWorld.copy(s.gripLocal));
+      liveVehicleIkDebug.leftGripWorld = [s.gripWorld.x, s.gripWorld.y, s.gripWorld.z];
+      computeSteeredGripLocal(activeRig, 'right', steerRad, s.gripLocal);
+      frame.localToWorld(s.gripWorld.copy(s.gripLocal));
+      liveVehicleIkDebug.rightGripWorld = [s.gripWorld.x, s.gripWorld.y, s.gripWorld.z];
+      if (profile.hips) {
+        profile.hips.getWorldPosition(s.hipWorld);
+        liveVehicleIkDebug.hipWorld = [s.hipWorld.x, s.hipWorld.y, s.hipWorld.z];
+      }
+      if (profile.head) {
+        profile.head.getWorldPosition(s.headWorld);
+        liveVehicleIkDebug.headWorld = [s.headWorld.x, s.headWorld.y, s.headWorld.z];
+      }
+      liveVehicleIkDebug.riderRoot = root;
+      liveVehicleIkDebug.vehicleFrame = frame;
+    }
+  };
 
   const fallbackCharacter = (
     <group position={[0, 0, 0]} scale={[0.98, 0.98, 0.98]}>
@@ -202,16 +527,25 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     </group>
   );
 
+  useEffect(() => {
+    if (!import.meta.env.DEV || !isDriven) return;
+    return () => {
+      liveVehicleIkDebug.active = false;
+      liveVehicleIkDebug.riderRoot = null;
+      liveVehicleIkDebug.vehicleFrame = null;
+    };
+  }, [isDriven]);
+
   return (
     <group position={offset}>
-      {(trafficRiderUrl || (!lightweight && playerAvatarAsset?.modelUrl)) ? (
+      {resolvedAvatarUrl && !(lightweight && !trafficRiderUrl) ? (
         <AvatarGltfView
-          url={trafficRiderUrl ?? playerAvatarAsset!.modelUrl!}
+          url={resolvedAvatarUrl}
           poseRef={riderPoseRef}
           scale={0.98}
           fallback={fallbackCharacter}
           animationLod={Boolean(trafficRiderUrl)}
-          afterPose={contactRig ? applyContacts : undefined}
+          afterPose={contactRig || rigKey ? applyContacts : undefined}
         />
       ) : (
         fallbackCharacter
@@ -233,14 +567,12 @@ export const SeatedPassengerRider: React.FC<{
   const poseRef = useRef<CharacterPose>(createNeutralPose());
   const elapsedRef = useRef(0);
   const contactScratch = useRef({
-    seat: new THREE.Vector3(),
-    hip: new THREE.Vector3(),
-    target: new THREE.Vector3(),
-    pole: new THREE.Vector3(),
-    localSeat: new THREE.Vector3(),
-    localHip: new THREE.Vector3(),
-    root: null as THREE.Object3D | null,
-    hips: null as THREE.Object3D | null,
+    seatWorld: new THREE.Vector3(),
+    targetWorld: new THREE.Vector3(),
+    poleLocal: new THREE.Vector3(),
+    poleWorld: new THREE.Vector3(),
+    fwdWorld: new THREE.Vector3(),
+    frameQuat: new THREE.Quaternion(),
   });
 
   useFrame((_, dt) => {
@@ -260,55 +592,48 @@ export const SeatedPassengerRider: React.FC<{
     const frame = vehicleFrameRef.current;
     const parent = root.parent;
     if (!frame || !parent) return;
-    const s = contactScratch.current;
-    if (s.root !== root) {
-      s.root = root;
-      s.hips = root.getObjectByName('Hips') ?? null;
-    }
-    if (!s.hips) return;
 
-    root.updateWorldMatrix(true, true);
-    frame.localToWorld(s.seat.set(...rig.seat));
-    s.hips.getWorldPosition(s.hip);
-    s.localSeat.copy(s.seat);
-    s.localHip.copy(s.hip);
-    parent.worldToLocal(s.localSeat);
-    parent.worldToLocal(s.localHip);
-    root.position.add(s.localSeat.sub(s.localHip));
-    root.updateWorldMatrix(true, true);
+    const profile = getAvatarSkeletonProfile(root);
+    if (!profile.isComplete) return;
+
+    const s = contactScratch.current;
+    frame.getWorldQuaternion(s.frameQuat);
+    frame.localToWorld(s.seatWorld.set(...rig.seat));
+    alignPelvisToSeat(root, profile, s.seatWorld, rig.posture?.pelvisClearanceY ?? 0.08, 1.0);
 
     for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1;
       const grip = side === 'left' ? rig.leftGrip : rig.rightGrip;
-      s.target.set(grip[0], grip[1], grip[2]);
-      frame.localToWorld(s.target);
-      solveLimbContact(
-        root,
-        side === 'left' ? 'LeftArm' : 'RightArm',
-        side === 'left' ? 'LeftForeArm' : 'RightForeArm',
-        side === 'left' ? 'LeftHand' : 'RightHand',
-        s.target
+      frame.localToWorld(s.targetWorld.set(grip[0], grip[1], grip[2]));
+      s.fwdWorld.set(0, 0.1, 1).normalize().applyQuaternion(s.frameQuat);
+      s.poleLocal.set(
+        rig.seat[0] + sign * 0.24,
+        rig.seat[1] + 0.12,
+        rig.seat[2] - 0.12
       );
+      frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+      solveHandGripIK(profile, side, s.targetWorld, s.fwdWorld, s.poleWorld, 0.65, 1.0);
 
       const foot = side === 'left' ? rig.leftFoot : rig.rightFoot;
-      s.target.set(foot[0], foot[1] + 0.055, foot[2] - 0.04);
-      frame.localToWorld(s.target);
-      if (rig.kneeOutset) {
-        s.pole.set(
-          rig.seat[0] + (side === 'left' ? 1 : -1) * rig.kneeOutset,
-          rig.seat[1] - 0.22,
-          rig.seat[2] + (foot[2] - rig.seat[2]) * 0.48
-        );
-        frame.localToWorld(s.pole);
-        solveLegContact(root, side, s.target, s.pole);
-      } else {
-        solveLimbContact(
-          root,
-          side === 'left' ? 'LeftUpLeg' : 'RightUpLeg',
-          side === 'left' ? 'LeftLeg' : 'RightLeg',
-          side === 'left' ? 'LeftFoot' : 'RightFoot',
-          s.target
-        );
-      }
+      frame.localToWorld(s.targetWorld.set(foot[0], foot[1], foot[2]));
+      s.poleLocal.set(
+        rig.seat[0] + sign * (rig.kneeOutset ?? 0.2),
+        rig.seat[1] + 0.05,
+        rig.seat[2] + (foot[2] - rig.seat[2]) * 0.65 + 0.22
+      );
+      frame.localToWorld(s.poleWorld.copy(s.poleLocal));
+      s.fwdWorld.set(0, rig.poseMode === 'sit' ? 0.45 : 0.05, 1).normalize().applyQuaternion(s.frameQuat);
+      const scaleFactor = root.scale.y || 1;
+      solveFootContactIK(
+        profile,
+        side,
+        s.targetWorld,
+        s.poleWorld,
+        s.fwdWorld,
+        0.064 * scaleFactor,
+        0.042 * scaleFactor,
+        1.0
+      );
     }
   };
 
@@ -317,7 +642,7 @@ export const SeatedPassengerRider: React.FC<{
       <AvatarGltfView
         url={passenger.modelUrl}
         poseRef={poseRef}
-        scale={passenger.scale}
+        scale={Math.min(1.0, passenger.scale)}
         fallback={null}
         animationLod
         afterPose={applyPassengerContacts}
@@ -345,6 +670,7 @@ interface MotorcycleGltfViewProps {
   scale?: number;
   yOffset?: number;
   passenger?: VehiclePassengerSpec | null;
+  vehicleInstanceId?: string;
 }
 
 const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> = ({
@@ -359,12 +685,14 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   showRider,
   lightweightRider = false,
   riderAccentColor,
-  scale = 0.78,
+  scale = 0.94,
   yOffset = 0,
   passenger = null,
+  vehicleInstanceId,
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
+  const rigKey = resolveVehicleRigKey(url, 'motorcycle');
   const gltf = useGLTF(url);
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
 
@@ -390,9 +718,15 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
 
   useEffect(() => {
     const isSportsBike = url.includes('sports_bike');
+    const isDucati = url.includes('ducati');
     cloned.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
+        // Hide Sketchfab baked headlight-beam cone mesh that protrudes 0.5m in front of the Ducati
+        if (isDucati && m.name.includes('lights_position_front_and_back_glows')) {
+          m.visible = false;
+          return;
+        }
         m.castShadow = !isSportsBike;
         m.receiveShadow = true;
       }
@@ -456,26 +790,30 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
     }
   });
 
+  const activeRig = getCalibratedVehicleRig(rigKey);
+
   return (
     <group ref={tiltGroupRef} position={[0, -0.56, 0]}>
       <group ref={steerPivotRef} visible={false} />
       <group ref={frontWheelRef} visible={false} />
       <group ref={rearWheelRef} visible={false} />
-      <VehicleContactShadow width={1.2} length={2.5} />
+      <VehicleContactShadow width={1.15} length={2.35} />
       <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
       {shouldRenderRider && (
         <SeatedAvatarRider
-          offset={[0, 0.05, -0.22]}
+          offset={[0, 0, 0]}
           mode="ride_moto"
           steerPivotRef={steerPivotRef}
-          armReachDelta={url.includes('sports_bike') ? -0.16 : 0}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
-          contactRig={url.includes('sports_bike') ? VEHICLE_CONTACT_RIGS.sports : VEHICLE_CONTACT_RIGS.xdiavel}
+          contactRig={activeRig}
+          rigKey={rigKey}
           vehicleFrameRef={tiltGroupRef}
+          vehicleInstanceId={vehicleInstanceId}
+          isDriven={isDriven}
         />
       )}
-      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={url.includes('sports_bike') ? VEHICLE_CONTACT_RIGS.sports : VEHICLE_CONTACT_RIGS.xdiavel} />}
+      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={activeRig} rigKey={rigKey} />}
       {passenger && (
         <SeatedPassengerRider
           passenger={passenger}
@@ -496,7 +834,7 @@ export const MotorcycleGltfView: React.FC<MotorcycleGltfViewProps> = ({ fallback
 );
 
 /* -------------------------------------------------------------------------- */
-/*  2. Bicycle GLB View (Huffy Del Lusso, cm-scale 0.0095)                    */
+/*  2. Bicycle GLB View (Huffy Del Lusso, cm-scale 0.0102)                    */
 /* -------------------------------------------------------------------------- */
 interface BicycleGltfViewProps {
   url: string;
@@ -512,7 +850,9 @@ interface BicycleGltfViewProps {
   showRider?: boolean;
   lightweightRider?: boolean;
   riderAccentColor?: string;
+  scale?: number;
   yOffset?: number;
+  vehicleInstanceId?: string;
 }
 
 const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
@@ -528,7 +868,9 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
   showRider,
   lightweightRider = false,
   riderAccentColor,
-  yOffset = 0.01,
+  scale = 0.0102,
+  yOffset = 0.007,
+  vehicleInstanceId,
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
@@ -559,7 +901,6 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
       rig.flSteer.rotation.y = steerPivotRef.current.rotation.y;
     }
     if (rig.flSpin && frontWheelRef.current) {
-      // Huffy GLB is rotated Math.PI around Y so wheel spin around local +X is negated to roll forward (+Z)
       rig.flSpin.rotation.x = -frontWheelRef.current.rotation.x;
     }
     if (rig.rlSpin && rearWheelRef.current) {
@@ -568,11 +909,12 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
     if (rig.pedalCrank && pedalCrankRef.current) {
       const crankX = pedalCrankRef.current.rotation.x;
       rig.pedalCrank.rotation.x = -crankX;
-      // Keep both pedals horizontal as the crankset orbits
       if (rig.pedalLSpindle) rig.pedalLSpindle.rotation.x = crankX;
       if (rig.pedalRSpindle) rig.pedalRSpindle.rotation.x = crankX;
     }
   });
+
+  const activeRig = getCalibratedVehicleRig('huffy');
 
   return (
     <group ref={tiltGroupRef} position={[0, -0.56, 0]}>
@@ -583,21 +925,24 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
       <VehicleContactShadow width={0.95} length={2.1} />
       {/* Rotate Huffy Del Lusso 180° around Y so front wheel & handlebars point +Z forward */}
       <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]}>
-        <primitive object={cloned} scale={[0.0095, 0.0095, 0.0095]} />
+        <primitive object={cloned} scale={[scale, scale, scale]} />
       </group>
       {shouldRenderRider && (
         <SeatedAvatarRider
-          offset={[0, -0.035, -0.27]}
+          offset={[0, 0, 0]}
           mode="ride_bike"
           steerPivotRef={steerPivotRef}
           pedalCrankRef={pedalCrankRef}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
-          contactRig={VEHICLE_CONTACT_RIGS.huffy}
+          contactRig={activeRig}
+          rigKey="huffy"
           vehicleFrameRef={tiltGroupRef}
+          vehicleInstanceId={vehicleInstanceId}
+          isDriven={isDriven}
         />
       )}
-      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={VEHICLE_CONTACT_RIGS.huffy} />}
+      {isDriven && shouldRenderRider && <VehicleContactMarkers rig={activeRig} rigKey="huffy" />}
     </group>
   );
 };
@@ -634,6 +979,7 @@ interface CarGltfViewProps {
   yOffset?: number;
   hideDriver?: boolean;
   passenger?: VehiclePassengerSpec | null;
+  vehicleInstanceId?: string;
 }
 
 const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
@@ -652,14 +998,18 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   isDriven,
   isBraking,
   animateWheels,
-  scale = 0.84,
-  yOffset = 0.41,
+  scale = 0.95,
+  yOffset = 0.152,
   hideDriver = false,
   passenger = null,
+  vehicleInstanceId,
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
+  const rigKey = resolveVehicleRigKey(url, 'car');
   const gltf = useGLTF(url);
   const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+
+  const swAxisScratch = useMemo(() => new THREE.Vector3(), []);
 
   const rigRef = useRef<{
     rig: WheelPivotRig | null;
@@ -721,12 +1071,20 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
     if (rig.flSteer) rig.flSteer.rotation.y = steerL;
     if (rig.frSteer) rig.frSteer.rotation.y = steerR;
 
+    // Rotate interior steering wheel smoothly around column axis
+    const activeCal = getCalibratedVehicleRig(rigKey);
+    if (rig.steeringWheel && activeCal.steeringAxis) {
+      const sa = activeCal.steeringAxis;
+      swAxisScratch.set(sa.axis[0], sa.axis[1], sa.axis[2]).normalize();
+      const angle = -THREE.MathUtils.clamp(steerL * (sa.ratio ?? 2.0), -1.05, 1.05);
+      rig.steeringWheel.quaternion.setFromAxisAngle(swAxisScratch, angle);
+    }
+
     if (rig.flSpin && flWheelSpinRef.current) rig.flSpin.rotation.x = flWheelSpinRef.current.rotation.x;
     if (rig.frSpin && frWheelSpinRef.current) rig.frSpin.rotation.x = frWheelSpinRef.current.rotation.x;
     if (rig.rlSpin && rlWheelSpinRef.current) rig.rlSpin.rotation.x = rlWheelSpinRef.current.rotation.x;
     if (rig.rrSpin && rrWheelSpinRef.current) rig.rrSpin.rotation.x = rrWheelSpinRef.current.rotation.x;
 
-    // Sync real suspension vertical offsets relative to wheel rest height
     const baseWheelY = 0.34;
     if (rig.flSusp && flSuspRef?.current) {
       rig.flSusp.position.y = suspBaseY[0] + (flSuspRef.current.position.y - baseWheelY);
@@ -748,6 +1106,8 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
     }
   }, [isBraking, isDriven]);
 
+  const activeRig = getCalibratedVehicleRig(rigKey);
+
   return (
     <group ref={tiltGroupRef} position={[0, -0.72, 0]}>
       <group ref={flSuspRef} position={[0, 0.34, 0]}>
@@ -768,18 +1128,19 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
       </group>
       <VehicleContactShadow width={2.4} length={4.8} />
       <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
-      {isDriven && !hideDriver && !url.includes('jeep_wrangler') && (
+      {isDriven && !hideDriver && (
         <SeatedAvatarRider
           offset={[0, 0, 0]}
           mode="drive_car"
           steerPivotRef={flWheelPivotRef}
-          contactRig={url.includes('camaro') ? VEHICLE_CONTACT_RIGS.camaro : VEHICLE_CONTACT_RIGS.conceptCar}
+          contactRig={activeRig}
+          rigKey={rigKey}
           vehicleFrameRef={tiltGroupRef}
+          vehicleInstanceId={vehicleInstanceId}
+          isDriven
         />
       )}
-      {isDriven && !hideDriver && !url.includes('jeep_wrangler') && (
-        <VehicleContactMarkers rig={url.includes('camaro') ? VEHICLE_CONTACT_RIGS.camaro : VEHICLE_CONTACT_RIGS.conceptCar} />
-      )}
+      {isDriven && !hideDriver && <VehicleContactMarkers rig={activeRig} rigKey={rigKey} />}
       {passenger && (
         <SeatedPassengerRider
           passenger={passenger}

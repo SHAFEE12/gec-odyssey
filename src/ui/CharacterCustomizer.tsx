@@ -1,6 +1,7 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { AVATARS } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
@@ -25,6 +26,7 @@ const StudioAvatarRig: React.FC<StudioSceneProps> = ({ yaw, animState, zoomDist 
   const targetPose = useRef(createNeutralPose());
   const timeRef = useRef(0);
   const avatarAsset = getCampusAsset('character.player.default');
+  const avatarUrl = AVATARS.find((a) => a.id === appearance.avatarId)?.url ?? avatarAsset?.modelUrl;
 
   useFrame(({ camera }, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -59,11 +61,11 @@ const StudioAvatarRig: React.FC<StudioSceneProps> = ({ yaw, animState, zoomDist 
 
   return (
     <group ref={rootRef} position={[0, -0.92, 0]}>
-      {avatarAsset?.modelUrl ? (
+      {avatarUrl ? (
         <AvatarGltfView
-          url={avatarAsset.modelUrl}
+          url={avatarUrl}
           poseRef={currentPose}
-          scale={0.96}
+          scale={0.98}
           fallback={fallback}
         />
       ) : (
@@ -176,6 +178,27 @@ export const CharacterCustomizer: React.FC = () => {
           onChange={(e) => updateAppearance({ displayName: e.target.value })}
           placeholder="Enter name"
         />
+        <label className="studio-field-label" htmlFor="studio-avatar-select" style={{ marginTop: 12 }}>
+          Avatar model
+        </label>
+        <select
+          id="studio-avatar-select"
+          className="studio-name-input"
+          value={appearance.avatarId ?? 'original'}
+          onChange={(e) => {
+            const next = AVATARS.find((a) => a.id === e.target.value);
+            updateAppearance({
+              avatarId: e.target.value,
+              gender: next?.gender === 'female' ? 'female' : 'male',
+            });
+          }}
+        >
+          {AVATARS.map((av) => (
+            <option key={av.id} value={av.id}>
+              {av.label}
+            </option>
+          ))}
+        </select>
         <span className="studio-drag-hint">Drag to rotate &bull; Scroll to zoom</span>
       </div>
 
