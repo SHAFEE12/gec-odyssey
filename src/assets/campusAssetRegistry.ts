@@ -23,6 +23,8 @@ export interface CampusAssetEntry {
   status: AssetVerificationStatus;
   /** Optional path under /public/models/... e.g. '/models/admin_block.glb' */
   modelUrl?: string;
+  /** Optional runtime-optimized LOD0 GLB path (preserves original unmodified modelUrl) */
+  optimizedUrl?: string;
   transform: {
     position: [number, number, number];
     rotation?: [number, number, number];
@@ -151,6 +153,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/sports_bike.glb',
+    optimizedUrl: '/assets/models/lod/sports_bike.glb',
     transform: { position: [0, 0, 0], scale: [0.96, 0.96, 0.96] },
     notes: 'Original unmodified Sports Bike GLB calibrated to real sportbike proportions.',
   },
@@ -160,6 +163,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/huffy_del_lusso.glb',
+    optimizedUrl: '/assets/models/lod/huffy_del_lusso.glb',
     transform: { position: [0, 0.007, 0], scale: [0.0102, 0.0102, 0.0102] },
     notes: 'Original unmodified Huffy Del Lusso GLB (cm-scale 0.0102, 26-inch 0.68m wheel diameter).',
   },
@@ -169,6 +173,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/vehicles/sports_car.glb',
+    optimizedUrl: '/assets/models/lod/sports_car.glb',
     transform: { position: [0, 0.152, 0], scale: [0.95, 0.95, 0.95] },
     notes: 'Original unmodified Khronos CarConcept.glb (CC-BY 4.0) calibrated for full cabin head clearance.',
   },
@@ -178,6 +183,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/1979_chevrolet_camaro_z28.glb',
+    optimizedUrl: '/assets/models/lod/camaro_z28.glb',
     transform: { position: [0, 0.198, 0], scale: [0.95, 0.95, 0.95] },
     notes: 'Original unmodified 1979 Camaro Z28 GLB (named rim/tire nodes) calibrated to real muscle car dimensions.',
   },
@@ -187,6 +193,7 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/jeep_wrangler_sport_s_1941_2025.glb',
+    optimizedUrl: '/assets/models/lod/jeep_wrangler.glb',
     transform: { position: [0, 0.021, 0], scale: [0.94, 0.94, 0.94] },
     notes: 'Original unmodified Jeep Wrangler Sport S GLB calibrated to real SUV proportions.',
   },
@@ -221,8 +228,8 @@ export const CAMPUS_ASSET_REGISTRY: Record<string, CampusAssetEntry> = {
     category: 'prop',
     status: 'provisional',
     modelUrl: '/assets/models/model.glb',
-    transform: { position: [0, 0, 0], scale: [0.98, 0.98, 0.98] },
-    notes: 'User-supplied Avaturn 54-bone rigged human GLB (20.1k tris) scaled to realistic ~1.81m human proportions.',
+    transform: { position: [0, 0, 0], scale: [1.0, 1.0, 1.0] },
+    notes: 'User-supplied Avaturn 54-bone rigged human GLB (20.1k tris) normalized to 1.85m equal human proportions.',
   },
 };
 

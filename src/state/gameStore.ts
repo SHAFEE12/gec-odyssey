@@ -126,7 +126,7 @@ export interface InteractableInfo {
   title: string;
   prompt: string;
   description: string;
-  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc' | 'race_hub' | 'club_rider' | 'combat_trainer' | 'story';
+  actionType: 'info' | 'rest' | 'door' | 'sit' | 'vehicle' | 'npc' | 'race_hub' | 'club_rider' | 'combat_trainer' | 'story' | 'companion';
   doorId?: string;
   seatPos?: [number, number, number];
   seatYaw?: number;
@@ -327,6 +327,7 @@ export interface GameState extends PersistedPreferences {
   isMapOpen: boolean;
   mapDestination: { x: number; z: number; label: string } | null;
   activeInteractable: InteractableInfo | null;
+  secondaryInteractable: InteractableInfo | null;
   interactionToast: { title: string; body: string } | null;
 
   // Phase 3: Interiors, doors, sitting & spatial loading
@@ -383,7 +384,8 @@ export interface GameState extends PersistedPreferences {
   toggleMap: () => void;
   setMapOpen: (open: boolean) => void;
   setMapDestination: (dest: { x: number; z: number; label: string } | null) => void;
-  setActiveInteractable: (item: InteractableInfo | null) => void;
+  setActiveInteractable: (item: InteractableInfo | null, secondary?: InteractableInfo | null) => void;
+  setSecondaryInteractable: (item: InteractableInfo | null) => void;
   showInteractionToast: (title: string, body: string) => void;
   clearInteractionToast: () => void;
 
@@ -443,6 +445,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   isMapOpen: false,
   mapDestination: null,
   activeInteractable: null,
+  secondaryInteractable: null,
   interactionToast: null,
 
   doorStates: {},
@@ -504,6 +507,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       stamina: 100,
       isMapOpen: false,
       activeInteractable: null,
+      secondaryInteractable: null,
       interactionToast: null,
     }),
 
@@ -551,6 +555,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       loadingProgress: 0,
       isMapOpen: false,
       activeInteractable: null,
+      secondaryInteractable: null,
       interactionToast: null,
       sittingState: null,
       currentInterior: {
@@ -677,7 +682,13 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   toggleMap: () => set((state) => ({ isMapOpen: !state.isMapOpen })),
   setMapOpen: (isMapOpen) => set({ isMapOpen }),
-  setActiveInteractable: (activeInteractable) => set({ activeInteractable }),
+  setActiveInteractable: (activeInteractable, secondaryInteractable) =>
+    set((state) => ({
+      activeInteractable,
+      secondaryInteractable:
+        secondaryInteractable !== undefined ? secondaryInteractable : state.secondaryInteractable,
+    })),
+  setSecondaryInteractable: (secondaryInteractable) => set({ secondaryInteractable }),
   showInteractionToast: (title, body) => set({ interactionToast: { title, body } }),
   clearInteractionToast: () => set({ interactionToast: null }),
 
@@ -706,6 +717,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       activeVehicleId: vehicleId,
       sittingState: null,
       activeInteractable: null,
+      secondaryInteractable: null,
       vehicleTelemetry: {
         vehicleId,
         vehicleName: '',
@@ -731,6 +743,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       activeVehicleId: vehicleId,
       sittingState: null,
       activeInteractable: null,
+      secondaryInteractable: null,
       vehicleTelemetry: {
         vehicleId,
         vehicleName: '',

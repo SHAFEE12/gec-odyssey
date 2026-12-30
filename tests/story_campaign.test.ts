@@ -258,3 +258,42 @@ assert.ok(VEHICLE_PASSENGER_CONTACT_RIGS.camaro.seat[0] * VEHICLE_CONTACT_RIGS.c
 
 assert.equal(fs.existsSync('public/assets/audio/music/kalyani.mp3'), true, 'Normalized kalyani.mp3 present');
 console.log('PASS: M8.2 bench anchors, scaled sit pose, passenger alignment & kalyani.mp3 verified');
+
+// 11. Equal normalized avatar height, second unknown call ringing, and persistent Kalyani audio HUD
+const { getNormalizedAvatarScale, TARGET_AVATAR_WORLD_HEIGHT_M } = await import(
+  '../shared/character/avatarCatalog.ts'
+);
+assert.ok(
+  Math.abs(getNormalizedAvatarScale('/assets/models/model.glb') * 1.8501 - TARGET_AVATAR_WORLD_HEIGHT_M) < 0.01
+);
+assert.ok(
+  Math.abs(getNormalizedAvatarScale('/assets/models/model%20(12).glb') * 1.7916 - TARGET_AVATAR_WORLD_HEIGHT_M) < 0.01
+);
+assert.ok(
+  Math.abs(getNormalizedAvatarScale('/assets/models/model%20(2).glb') * 1.9125 - TARGET_AVATAR_WORLD_HEIGHT_M) < 0.01
+);
+
+useStoryStore.getState().startNewStory('ch1_unknown_call');
+useStoryStore.getState().advanceToScene('ch1_s10_return_music', false);
+useStoryStore.getState().applyEffects([{ type: 'set_flag', key: 'kalyani_player_open', value: true }]);
+assert.equal(useStoryStore.getState().kalyaniPlayerOpen, true);
+
+useStoryStore.getState().advanceToScene('ch1_s11_second_call', false);
+useStoryStore.getState().triggerIncomingCall('call_unknown_2');
+assert.equal(useStoryStore.getState().incomingCall?.callId, 'call_unknown_2');
+assert.equal(useStoryStore.getState().acceptIncomingCall(), true);
+assert.equal(useStoryStore.getState().activeDialogue?.treeId, 'dlg_s11_second_call');
+assert.equal(useStoryStore.getState().activeDialogue?.source, 'phone');
+while (useStoryStore.getState().activeDialogue) {
+  useStoryStore.getState().advanceDialogue();
+}
+assert.equal(useStoryStore.getState().kalyaniPlayerOpen, true);
+useStoryStore.getState().enterFreeRoam(true);
+assert.equal(
+  useStoryStore.getState().kalyaniPlayerOpen,
+  true,
+  'Audio control must remain open into Free Roam until user closes with cross button or audio ends'
+);
+useStoryStore.getState().enterFreeRoam(false);
+assert.equal(useStoryStore.getState().kalyaniPlayerOpen, false);
+console.log('PASS: Equal avatar scaling, second unknown call ringing, and persistent audio control verified');

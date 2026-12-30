@@ -16,6 +16,18 @@ import {
   FacialDriverInput,
 } from './facialAnimationDriver';
 import { audioManager } from '../audio/audioManager';
+import { simulationLoop } from '../engine/simulationLoop';
+import { performanceBudget } from '../engine/performanceBudget';
+import { attachSeatedClothSupport, SeatedClothController } from './seatedClothSupport';
+
+function isHierarchyVisible(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
 
 class AvatarErrorBoundary extends Component<
   { fallback: React.ReactNode; children: React.ReactNode },
@@ -38,6 +50,8 @@ interface AvatarGltfViewProps {
   animationLod?: boolean;
   afterPose?: (root: THREE.Object3D, dt: number) => void;
   facialStateRef?: React.MutableRefObject<FacialDriverInput>;
+  /** World-space top Y of a bench/chair seat while seated so dress/skirt cloth drapes on top instead of clipping through. */
+  seatedBenchTopY?: number | null;
 }
 
 const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
@@ -47,12 +61,14 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
   animationLod = false,
   afterPose,
   facialStateRef,
+  seatedBenchTopY = null,
 }) => {
   const gltf = useGLTF(url);
   const cloned = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
   const restRig = useMemo(() => buildAvatarBoneRig(cloned), [cloned]);
   const rigRef = useRef<AvatarBoneRig | null>(null);
   const facialRef = useRef<FacialAnimationController | null>(null);
+  const clothSupportRef = useRef<SeatedClothController | null>(null);
   const defaultFacialRef = useRef<FacialDriverInput>(createDefaultFacialInput());
   const facialActiveRef = useRef(true);
   const scratchRef = useRef(createPoseScratch());
@@ -60,13 +76,22 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
   const worldPosition = useRef(new THREE.Vector3());
 
   useEffect(() => {
+    simulationLoop.counters.animationMixers += 1;
+    simulationLoop.counters.assetCache.avatarClonesActive += 1;
     cloned.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
         // Only body & outer clothing cast shadow (avoids shadow passes on tiny eyes/teeth/lashes)
         m.castShadow = m.name === 'Body_Mesh' || m.name === 'avaturn_look_0' || m.name === 'avaturn_body';
         m.receiveShadow = true;
-        m.frustumCulled = false;
+        if (m.geometry && !m.geometry.boundingSphere) {
+          m.geometry.computeBoundingSphere();
+          const bs = (m.geometry as THREE.BufferGeometry).boundingSphere;
+          if (bs) {
+            bs.radius *= 1.35;
+          }
+        }
+        m.frustumCulled = true;
       }
     });
 
@@ -74,12 +99,22 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
     rigRef.current = rig;
     const facial = new FacialAnimationController(cloned);
     facialRef.current = facial;
+    const clothSupport = attachSeatedClothSupport(cloned);
+    clothSupport.setSeatTopY(seatedBenchTopY);
+    clothSupportRef.current = clothSupport;
     // Apply pose immediately so the avatar never flashes a T-pose on its first rendered frame
     applyCharacterPoseToBoneRig(rig, poseRef.current, scratchRef.current);
     return () => {
+      simulationLoop.counters.animationMixers = Math.max(0, simulationLoop.counters.animationMixers - 1);
+      simulationLoop.counters.assetCache.avatarClonesActive = Math.max(
+        0,
+        simulationLoop.counters.assetCache.avatarClonesActive - 1
+      );
       rigRef.current = null;
       facial.dispose();
       facialRef.current = null;
+      clothSupport.dispose();
+      clothSupportRef.current = null;
       // Skeleton clones own their GPU bone textures; meshes/materials/textures belong to useGLTF.
       const skeletons = new Set<THREE.Skeleton>();
       cloned.traverse(obj => {
@@ -92,15 +127,20 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
 
   useFrame(({ camera }, dt) => {
     const rig = rigRef.current;
-    if (!rig) return;
+    if (!rig || !isHierarchyVisible(cloned)) return;
+    clothSupportRef.current?.setSeatTopY(seatedBenchTopY);
     if (animationLod) {
       lodElapsed.current += dt;
       const distance = camera.position.distanceTo(cloned.getWorldPosition(worldPosition.current));
-      const interval = distance > 40 ? 0.1 : distance > 20 ? 1 / 30 : 0;
+      const budgetScale = performanceBudget.state.animationIntervalScale;
+      const interval = (distance > 40 ? 0.1 : distance > 20 ? 1 / 30 : 0) * budgetScale;
       if (lodElapsed.current < interval) return;
       lodElapsed.current = 0;
     }
     applyCharacterPoseToBoneRig(rig, poseRef.current, scratchRef.current);
+    // Run layered FBX social clips & skeletal gaze tracking BEFORE facial eye look-at so
+    // LeftEye/RightEye compute gaze relative to the final tracked Head world orientation.
+    afterPose?.(cloned, dt);
     const fInput = facialStateRef?.current ?? defaultFacialRef.current;
     const needsFacial =
       fInput.blinkingEnabled !== false ||
@@ -109,13 +149,15 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
       fInput.lookAtWorldPos !== null;
     if (needsFacial) {
       facialActiveRef.current = true;
+      if (fInput.lookAtWorldPos) {
+        cloned.updateMatrixWorld(true);
+      }
       const voiceSample = fInput.isSpeaking ? audioManager.sampleVoiceLipSync() : undefined;
       facialRef.current?.update(dt, fInput, voiceSample);
     } else if (facialActiveRef.current) {
       facialActiveRef.current = false;
       facialRef.current?.resetToNeutral();
     }
-    afterPose?.(cloned, dt);
   });
 
   return <primitive object={cloned} scale={[scale, scale, scale]} />;
@@ -134,6 +176,7 @@ export const AvatarGltfView: React.FC<AvatarGltfViewProps> = ({
   animationLod = false,
   afterPose,
   facialStateRef,
+  seatedBenchTopY = null,
 }) => (
   <AvatarErrorBoundary fallback={fallback}>
     <Suspense fallback={fallback}>
@@ -144,6 +187,7 @@ export const AvatarGltfView: React.FC<AvatarGltfViewProps> = ({
         animationLod={animationLod}
         afterPose={afterPose}
         facialStateRef={facialStateRef}
+        seatedBenchTopY={seatedBenchTopY}
       />
     </Suspense>
   </AvatarErrorBoundary>

@@ -8,8 +8,8 @@ import { perfMonitor } from '../src/engine/perfMonitor';
 import { useProgressionStore } from '../src/missions/progressionStore';
 import { gameEvents } from '../src/events/gameEvents';
 
-// 1. Validate all 11 controlled benchmark scenarios (incl. competitive_race_moto)
-assert.equal(BENCHMARK_SCENARIOS.length, 11, 'Expected 11 controlled benchmark scenarios');
+// 1. Validate all controlled benchmark scenarios (11 original + 6 overhaul scenarios)
+assert.ok(BENCHMARK_SCENARIOS.length >= 17, 'Expected at least 17 controlled benchmark scenarios');
 const ids = new Set<string>();
 for (const sc of BENCHMARK_SCENARIOS) {
   assert.ok(!ids.has(sc.id), `Duplicate scenario id: ${sc.id}`);

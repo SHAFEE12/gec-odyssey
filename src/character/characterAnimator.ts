@@ -152,6 +152,7 @@ export function computeCharacterPose(
     }
     case 'sit': {
       out.bodyY = -0.28 + Math.sin(cycleTime * 1.6) * 0.004;
+      out.legStraddle = 0.015;
       out.torsoPitch = 0.04 + Math.sin(cycleTime * 1.3) * 0.01;
       out.leftLegX = -1.16;
       out.rightLegX = -1.16;
@@ -320,6 +321,10 @@ export function lerpCharacterPose(
   current.rightElbowX = lerp(current.rightElbowX ?? -0.16, target.rightElbowX ?? -0.16);
   current.headPitch = lerp(current.headPitch ?? 0, target.headPitch ?? 0);
   current.headYaw = lerp(current.headYaw ?? 0, target.headYaw ?? 0);
+  current.legStraddle =
+    target.legStraddle !== undefined
+      ? lerp(current.legStraddle ?? target.legStraddle, target.legStraddle)
+      : undefined;
 }
 
 /**

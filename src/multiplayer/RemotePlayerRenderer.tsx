@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
+import { getNormalizedAvatarScale } from '../../shared/character/avatarCatalog';
 import {
   computeCharacterPose,
   computeStrideCadence,
@@ -277,7 +278,7 @@ const RemoteFriendEntity: React.FC<{
           <AvatarGltfView
             url={avatarAsset.modelUrl}
             poseRef={currentPoseRef}
-            scale={avatarAsset.transform.scale?.[0] ?? 0.94}
+            scale={getNormalizedAvatarScale(avatarAsset.modelUrl)}
             fallback={proceduralMesh}
           />
         ) : (

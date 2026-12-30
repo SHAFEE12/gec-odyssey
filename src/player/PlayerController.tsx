@@ -14,7 +14,7 @@ import {
 import { resolveCampusZone } from '../world/campusLayout';
 import { evaluatePondPlayerState } from '../world/pondPhysics';
 import { useBadmintonStore } from '../sports/badmintonStore';
-import { avatarFor } from '../../shared/character/avatarCatalog';
+import { avatarFor, getNormalizedAvatarScale } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
@@ -35,7 +35,16 @@ import { CharacterAnimationState } from '../character/characterTypes';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { SupportedAnimState } from '../../shared/multiplayer/types';
-import { isStoryPlayerFrozen } from '../story/cinematicRuntime';
+import {
+  applyConversationPoseEnhancements,
+  ConversationActPlan,
+  createGazeTracker,
+  resolveConversationActPlan,
+  resolveWalkClipPlan,
+} from '../character/conversationAnimator';
+import { createDefaultFacialInput, FacialDriverInput } from '../character/facialAnimationDriver';
+import { createSocialAnimationPlayer } from '../character/socialAnimationPlayer';
+import { isStoryPlayerFrozen, liveInteractiveConversation } from '../story/cinematicRuntime';
 import { useStoryStore } from '../story/storyStore';
 
 interface PlayerControllerProps {
@@ -69,6 +78,22 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
   const lastAnimStateRef = useRef<CharacterAnimationState>('idle');
   const animStateRef = useRef<CharacterAnimationState>('idle');
   const animSpeedScaleRef = useRef(1.0);
+  const walkElapsedRef = useRef(0);
+  const playSocial = React.useMemo(createSocialAnimationPlayer, []);
+  const trackGaze = React.useMemo(createGazeTracker, []);
+  const convPlanRef = useRef<ConversationActPlan>({
+    clipName: null,
+    mask: 'upper_body',
+    maxWeight: 0,
+    playbackRate: 1,
+    timeOffsetSec: 0,
+    nodAmount: 0,
+    isListening: false,
+  });
+  const convFacialRef = useRef<FacialDriverInput>(createDefaultFacialInput());
+  const convLookVecRef = useRef(new THREE.Vector3());
+  const hasConvLookRef = useRef(false);
+  const lastConvDtRef = useRef(0.016);
   const joints: CharacterJointRefs = {
     bodyRig: bodyRigRef,
     leftLeg: leftLegRef,
@@ -539,6 +564,54 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     // =====================================================
     const horizSpeed = Math.hypot(nextVx, nextVz);
     idleTime.current += dt;
+    lastConvDtRef.current = dt;
+
+    // Interactive conversation layering on Saleem's live playable avatar (no duplicate avatar)
+    const convActive =
+      liveInteractiveConversation.active && !liveInteractiveConversation.pausedOutOfRange;
+    if (convActive) {
+      const sp = liveInteractiveConversation.speakerPos;
+      if (horizSpeed < 0.25) {
+        const dxSp = sp[0] - pos.x;
+        const dzSp = sp[2] - pos.z;
+        if (dxSp * dxSp + dzSp * dzSp > 0.09) {
+          const lookYaw = Math.atan2(dxSp, dzSp);
+          let yDiff = lookYaw - characterYaw.current;
+          while (yDiff > Math.PI) yDiff -= Math.PI * 2;
+          while (yDiff < -Math.PI) yDiff += Math.PI * 2;
+          characterYaw.current += yDiff * Math.min(1, 5.5 * dt);
+        }
+      }
+      convLookVecRef.current.set(sp[0], sp[1] + 1.5, sp[2]);
+      hasConvLookRef.current = true;
+      convFacialRef.current.lookAtWorldPos = convLookVecRef.current;
+      const isSaleemSpeaking = liveInteractiveConversation.speakerId === 'char_protagonist';
+      convFacialRef.current.emotion = isSaleemSpeaking
+        ? liveInteractiveConversation.emotion
+        : 'determined';
+      convFacialRef.current.isSpeaking = false;
+
+      convPlanRef.current = resolveConversationActPlan({
+        characterId: 'char_protagonist',
+        gender: avatarFor(appearance.avatarId).gender,
+        isSeated: false,
+        isSpeaking: isSaleemSpeaking,
+        isWalking: horizSpeed > 0.45,
+        walkElapsedSec: walkElapsedRef.current,
+        isTransitioningSitStand: false,
+        emotion: convFacialRef.current.emotion,
+        lineElapsedSec: liveInteractiveConversation.lineElapsedSec,
+        lineText: liveInteractiveConversation.lineText,
+        idleTimeSec: idleTime.current,
+      });
+    } else {
+      hasConvLookRef.current = false;
+      convFacialRef.current.lookAtWorldPos = null;
+      convFacialRef.current.emotion = 'neutral';
+      convFacialRef.current.isSpeaking = false;
+      convPlanRef.current.clipName = null;
+      convPlanRef.current.maxWeight = 0;
+    }
 
     if (meshGroupRef.current) {
       meshGroupRef.current.rotation.y = characterYaw.current;
@@ -554,6 +627,20 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     lastAnimStateRef.current = animState;
     animStateRef.current = animState;
     let cycleParam = idleTime.current;
+
+    if (animState === 'walk') {
+      walkElapsedRef.current += dt;
+    } else {
+      walkElapsedRef.current = 0;
+    }
+
+    if (animState === 'walk' && (!convActive || horizSpeed > 0.45)) {
+      convPlanRef.current = resolveWalkClipPlan(
+        avatarFor(appearance.avatarId).gender,
+        walkElapsedRef.current,
+        0
+      );
+    }
 
     if (animState === 'walk' || animState === 'run' || animState === 'sprint') {
       const cadence = computeStrideCadence(animState, horizSpeed);
@@ -579,6 +666,15 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
     }
 
     computeCharacterPose(animState, cycleParam, targetPose.current);
+    if (convActive && horizSpeed < 0.45) {
+      applyConversationPoseEnhancements(
+        targetPose.current,
+        convPlanRef.current,
+        idleTime.current,
+        0,
+        convFacialRef.current.emotion
+      );
+    }
     lerpCharacterPose(currentPose.current, targetPose.current, 1 - Math.exp(-16 * dt));
     applyPoseToJoints(joints, currentPose.current);
 
@@ -678,8 +774,23 @@ export const PlayerController: React.FC<PlayerControllerProps> = ({
           <AvatarGltfView
             url={selectedAvatarUrl}
             poseRef={currentPose}
-            scale={playerAvatarAsset?.transform.scale?.[0] ?? 0.98}
+            scale={getNormalizedAvatarScale(selectedAvatarUrl)}
             fallback={proceduralFallback}
+            facialStateRef={convFacialRef}
+            afterPose={(root, dt) => {
+              const plan = convPlanRef.current;
+              playSocial(root, plan.clipName, dt, {
+                mask: plan.mask,
+                maxWeight: plan.maxWeight,
+                playbackRate: plan.playbackRate,
+                timeOffsetSec: plan.timeOffsetSec,
+                loop: plan.loop,
+              });
+              trackGaze(root, hasConvLookRef.current ? convLookVecRef.current : null, dt, {
+                seated: false,
+                relaxFingersWeight: hasConvLookRef.current ? 1 - plan.maxWeight : 0,
+              });
+            }}
           />
         ) : (
           proceduralFallback

@@ -9,6 +9,13 @@ import {
   createNeutralPose,
   lerpCharacterPose,
 } from '../character/characterAnimator';
+import {
+  applyConversationPoseEnhancements,
+  ConversationActPlan,
+  createGazeTracker,
+  getCharacterTimeOffset,
+  resolveConversationActPlan,
+} from '../character/conversationAnimator';
 import { CharacterAnimationState } from '../character/characterTypes';
 import { createDefaultFacialInput, FacialDriverInput } from '../character/facialAnimationDriver';
 import { createSocialAnimationPlayer } from '../character/socialAnimationPlayer';
@@ -20,7 +27,7 @@ import {
 import { getStoryCharacter } from './characterRegistry';
 import { liveCinematicCamera } from './cinematicRuntime';
 import { useStoryStore } from './storyStore';
-import { CinematicActorPlacement, EmotionState, StoryCharacterId } from './storyTypes';
+import { CinematicActorPlacement, EmotionState, LocalizedText, resolveLocalizedText, StoryCharacterId } from './storyTypes';
 
 interface CinematicActorProps {
   placement: CinematicActorPlacement;
@@ -33,6 +40,9 @@ interface CinematicActorProps {
   };
   isSpeaking: boolean;
   hasVoiceAudio: boolean;
+  shotId: string;
+  shotElapsedSec: number;
+  shotSubtitleText?: string;
   shotEmotion?: EmotionState;
   lookAtPos: [number, number, number] | null;
   paused: boolean;
@@ -70,24 +80,40 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
   override,
   isSpeaking,
   hasVoiceAudio,
+  shotId,
+  shotElapsedSec,
+  shotSubtitleText,
   shotEmotion,
   lookAtPos,
   paused,
 }) => {
   const charDef = useMemo(() => getStoryCharacter(placement.characterId), [placement.characterId]);
+  const seedOffset = useMemo(() => getCharacterTimeOffset(placement.characterId), [placement.characterId]);
   const groupRef = useRef<THREE.Group>(null);
   const poseRef = useRef(createNeutralPose());
   const targetPoseRef = useRef(createNeutralPose());
   const sitBlendPoseRef = useRef(createNeutralPose());
   const standBlendPoseRef = useRef(createNeutralPose());
   const facialStateRef = useRef<FacialDriverInput>(createDefaultFacialInput());
-  const socialClipRef = useRef<string | null>(null);
+  const actPlanRef = useRef<ConversationActPlan>({
+    clipName: null,
+    mask: 'upper_body',
+    maxWeight: 0,
+    playbackRate: 1,
+    timeOffsetSec: seedOffset,
+    nodAmount: 0,
+    isListening: false,
+  });
   const playSocial = useMemo(createSocialAnimationPlayer, []);
-  const lookAtVecRef = useRef(new THREE.Vector3());
+  const trackGaze = useMemo(createGazeTracker, []);
+  const lookAtVecRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const hasLookAtRef = useRef(false);
   const posRef = useRef(new THREE.Vector3(...placement.position));
   const yawRef = useRef(placement.yaw);
+  const targetYawRef = useRef(placement.yaw);
   const walkCycleRef = useRef(0);
-  const idleTimeRef = useRef(0);
+  const walkElapsedRef = useRef(0);
+  const idleTimeRef = useRef(seedOffset);
   const lastPoseKindRef = useRef<CharacterAnimationState>(placement.pose ?? 'idle');
   const sitTransRef = useRef<{
     active: boolean;
@@ -100,7 +126,7 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
     active: false,
     fromSit: false,
     elapsed: 0,
-    duration: 0.95,
+    duration: 1.05,
     fromPos: new THREE.Vector3(),
     toPos: new THREE.Vector3(),
   });
@@ -117,17 +143,19 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
         sitTransRef.current.active = true;
         sitTransRef.current.fromSit = wasSit;
         sitTransRef.current.elapsed = 0;
-        sitTransRef.current.duration = 0.95;
+        sitTransRef.current.duration = 1.05;
         sitTransRef.current.fromPos.copy(posRef.current);
         sitTransRef.current.toPos.copy(targetPos);
-      } else if (!sitTransRef.current.active) {
+      } else if (!sitTransRef.current.active && nextPose !== 'walk') {
         posRef.current.copy(targetPos);
       }
     }
     if (override?.yaw !== undefined) {
-      yawRef.current = override.yaw;
+      targetYawRef.current = override.yaw;
+    } else {
+      targetYawRef.current = placement.yaw;
     }
-  }, [override?.position, override?.yaw, override?.pose, placement.pose]);
+  }, [shotId, override?.position, override?.yaw, override?.pose, placement.pose, placement.yaw]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -146,46 +174,101 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
         trans.active = false;
         posRef.current.copy(trans.toPos);
       }
-    } else if (!paused && placement.walkTo && (!override?.position || animState === 'walk')) {
-      const walkTarget = override?.position ?? placement.walkTo.position;
-      const tx = walkTarget[0];
-      const ty = walkTarget[1];
-      const tz = walkTarget[2];
-      const dx = tx - posRef.current.x;
-      const dz = tz - posRef.current.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 0.14) {
-        const spd = placement.walkTo.speedMs ?? 1.8;
-        const step = Math.min(dist, spd * dt);
-        posRef.current.x += (dx / dist) * step;
-        posRef.current.z += (dz / dist) * step;
-        posRef.current.y = THREE.MathUtils.lerp(posRef.current.y, ty, Math.min(1, 6 * dt));
-        yawRef.current = Math.atan2(dx, dz);
-        animState = 'walk';
-      } else {
-        animState = 'idle';
+    } else if (!paused && (placement.walkTo || animState === 'walk')) {
+      const walkTarget = override?.position ?? placement.walkTo?.position;
+      if (walkTarget) {
+        const tx = walkTarget[0];
+        const ty = walkTarget[1];
+        const tz = walkTarget[2];
+        const dx = tx - posRef.current.x;
+        const dz = tz - posRef.current.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.14) {
+          const spd = placement.walkTo?.speedMs ?? 1.85;
+          const step = Math.min(dist, spd * dt);
+          posRef.current.x += (dx / dist) * step;
+          posRef.current.z += (dz / dist) * step;
+          posRef.current.y = THREE.MathUtils.lerp(posRef.current.y, ty, Math.min(1, 6 * dt));
+          targetYawRef.current = Math.atan2(dx, dz);
+          yawRef.current = targetYawRef.current;
+          animState = 'walk';
+        } else {
+          animState = 'idle';
+        }
       }
+    }
+
+    // Smoothly turn body yaw (avoids instant snapping when speaker or look target shifts)
+    if (!paused) {
+      const yDiff = Math.atan2(
+        Math.sin(targetYawRef.current - yawRef.current),
+        Math.cos(targetYawRef.current - yawRef.current)
+      );
+      yawRef.current += yDiff * (1 - Math.exp(-5.5 * dt));
     }
 
     groupRef.current.position.copy(posRef.current);
     groupRef.current.rotation.y = yawRef.current;
 
-    const activeEmotion = override?.emotion ?? (isSpeaking ? shotEmotion : undefined) ?? placement.emotion ?? 'neutral';
+    const activeEmotion: EmotionState =
+      override?.emotion ?? (isSpeaking ? shotEmotion : undefined) ?? placement.emotion ?? 'neutral';
+
+    if (lookAtPos) {
+      const lookY = animState === 'sit' ? lookAtPos[1] + 1.42 : lookAtPos[1] + 1.56;
+      lookAtVecRef.current.set(lookAtPos[0], lookY, lookAtPos[2]);
+      hasLookAtRef.current = true;
+      facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
+    } else {
+      hasLookAtRef.current = false;
+      facialStateRef.current.lookAtWorldPos = null;
+    }
+
+    if (!paused) {
+      if (animState === 'walk' && !trans.active) {
+        walkElapsedRef.current += dt;
+      } else {
+        walkElapsedRef.current = 0;
+      }
+    }
+
+    const plan = resolveConversationActPlan({
+      characterId: placement.characterId,
+      gender: charDef.appearance.gender,
+      isSeated: animState === 'sit',
+      isSpeaking,
+      isWalking: animState === 'walk',
+      walkElapsedSec: walkElapsedRef.current,
+      isTransitioningSitStand: trans.active,
+      emotion: activeEmotion,
+      explicitClip: override?.socialClip,
+      lineElapsedSec: shotElapsedSec,
+      lineText: shotSubtitleText,
+      idleTimeSec: idleTimeRef.current,
+    });
+    actPlanRef.current = plan;
 
     if (!paused) {
       idleTimeRef.current += dt;
       if (trans.active) {
         const u = Math.min(1, trans.elapsed / trans.duration);
         const standWeight = trans.fromSit ? u * u * (3 - 2 * u) : 1 - u * u * (3 - 2 * u);
-        computeScaledSitPose(charDef.scale, BENCH_GEOMETRY.seatTopY, posRef.current.y, idleTimeRef.current, sitBlendPoseRef.current);
+        computeScaledSitPose(
+          charDef.scale,
+          BENCH_GEOMETRY.seatTopY,
+          posRef.current.y,
+          idleTimeRef.current,
+          sitBlendPoseRef.current,
+          { gender: charDef.appearance.gender }
+        );
         computeCharacterPose('idle', idleTimeRef.current, standBlendPoseRef.current);
-        // Shift torso forward mid-rise so avatar pushes smoothly clear of the bench
         const leanWeight = Math.sin(u * Math.PI);
         targetPoseRef.current = sitBlendPoseRef.current;
         lerpCharacterPose(targetPoseRef.current, standBlendPoseRef.current, standWeight);
-        targetPoseRef.current.torsoPitch += leanWeight * 0.22;
+        targetPoseRef.current.torsoPitch += leanWeight * 0.24;
+        targetPoseRef.current.leftArmX -= leanWeight * 0.14;
+        targetPoseRef.current.rightArmX -= leanWeight * 0.14;
       } else if (animState === 'walk') {
-        walkCycleRef.current += dt * computeStrideCadence('walk', 1.8);
+        walkCycleRef.current += dt * computeStrideCadence('walk', 1.85);
         computeCharacterPose('walk', walkCycleRef.current, targetPoseRef.current);
       } else if (animState === 'sit') {
         computeScaledSitPose(
@@ -193,62 +276,36 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
           BENCH_GEOMETRY.seatTopY,
           posRef.current.y,
           idleTimeRef.current,
-          targetPoseRef.current
+          targetPoseRef.current,
+          { gender: charDef.appearance.gender }
         );
-        // Keep seated hands natural on lap; drive subtle speaker/listener expression via head & shoulders
-        if (isSpeaking) {
-          targetPoseRef.current.headPitch =
-            (targetPoseRef.current.headPitch ?? 0) + Math.sin(idleTimeRef.current * 2.6) * 0.03;
-          targetPoseRef.current.torsoPitch += 0.02 + Math.sin(idleTimeRef.current * 1.9) * 0.015;
-          targetPoseRef.current.rightElbowX = -0.9 + Math.sin(idleTimeRef.current * 2.4) * 0.06;
-        }
+        applyConversationPoseEnhancements(
+          targetPoseRef.current,
+          plan,
+          idleTimeRef.current,
+          seedOffset,
+          activeEmotion
+        );
       } else {
         computeCharacterPose(animState, idleTimeRef.current, targetPoseRef.current);
-        if (isSpeaking && (activeEmotion === 'tense' || activeEmotion === 'angry' || activeEmotion === 'determined')) {
-          targetPoseRef.current.torsoPitch += 0.04;
-          targetPoseRef.current.headPitch = (targetPoseRef.current.headPitch ?? 0) - 0.02;
-        } else if (activeEmotion === 'vulnerable') {
-          targetPoseRef.current.headPitch = (targetPoseRef.current.headPitch ?? 0) + 0.1;
-        }
+        applyConversationPoseEnhancements(
+          targetPoseRef.current,
+          plan,
+          idleTimeRef.current,
+          seedOffset,
+          activeEmotion
+        );
       }
       lerpCharacterPose(poseRef.current, targetPoseRef.current, 1 - Math.exp(-12 * dt));
     }
 
     facialStateRef.current.emotion = activeEmotion;
-    // Never invent lip movement when voice recording is absent.
     facialStateRef.current.isSpeaking = !paused && isSpeaking && hasVoiceAudio;
-
-    // Only the active speaker uses conversational gesture clips; seated calm dialogue stays relaxed.
-    if (paused || trans.active || animState === 'walk') {
-      socialClipRef.current = null;
-    } else if (override?.socialClip !== undefined) {
-      socialClipRef.current = override.socialClip;
-    } else if (animState === 'sit') {
-      socialClipRef.current = null;
-    } else if (isSpeaking) {
-      if (activeEmotion === 'angry') {
-        socialClipRef.current = 'emo_angry_point';
-      } else if (activeEmotion === 'warm') {
-        socialClipRef.current = 'social_agreeing';
-      } else if (activeEmotion === 'guarded' || activeEmotion === 'determined') {
-        socialClipRef.current = 'social_arguing';
-      } else {
-        socialClipRef.current = 'social_talking';
-      }
-    } else {
-      socialClipRef.current = null;
-    }
-
-    if (lookAtPos) {
-      const lookY = animState === 'sit' ? lookAtPos[1] + 1.15 : lookAtPos[1] + 1.48;
-      lookAtVecRef.current.set(lookAtPos[0], lookY, lookAtPos[2]);
-      facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
-    } else {
-      facialStateRef.current.lookAtWorldPos = null;
-    }
   });
 
   if (!charDef.modelUrl) return null;
+
+  const currentPoseState = override?.pose ?? placement.pose ?? 'idle';
 
   return (
     <group ref={groupRef} position={placement.position} rotation={[0, placement.yaw, 0]}>
@@ -257,9 +314,40 @@ const CinematicActor: React.FC<CinematicActorProps> = ({
         poseRef={poseRef}
         scale={charDef.scale}
         fallback={null}
-        animationLod
+        animationLod={false}
         facialStateRef={facialStateRef}
-        afterPose={(root, dt) => playSocial(root, socialClipRef.current, dt)}
+        seatedBenchTopY={
+          currentPoseState === 'sit' && charDef.appearance.gender === 'female'
+            ? BENCH_GEOMETRY.seatTopY
+            : null
+        }
+        afterPose={(root, dt) => {
+          const plan = actPlanRef.current;
+          playSocial(root, paused ? null : plan.clipName, paused ? 0 : dt, {
+            mask: plan.mask,
+            maxWeight: plan.maxWeight,
+            playbackRate: plan.playbackRate,
+            timeOffsetSec: plan.timeOffsetSec,
+            loop: plan.loop,
+            headWeightScale: hasLookAtRef.current
+              ? currentPoseState === 'sit'
+                ? 0.16
+                : 0.38
+              : 1.0,
+          });
+          const gazeRes = trackGaze(
+            root,
+            hasLookAtRef.current ? lookAtVecRef.current : null,
+            paused ? 0 : dt,
+            {
+              seated: currentPoseState === 'sit',
+              relaxFingersWeight: 1 - plan.maxWeight,
+            }
+          );
+          if (!paused && gazeRes.recommendedBodyTurnRad !== 0) {
+            targetYawRef.current = yawRef.current + gazeRes.recommendedBodyTurnRad * 0.45;
+          }
+        }}
       />
     </group>
   );
@@ -269,6 +357,7 @@ export const CinematicDirector: React.FC = () => {
   const { size } = useThree();
   const activeCinematic = useStoryStore((s) => s.activeCinematic);
   const currentChapterId = useStoryStore((s) => s.currentChapterId);
+  const locale = useStoryStore((s) => s.locale);
   const stepCinematic = useStoryStore((s) => s.stepCinematic);
   const getCurrentChapter = useStoryStore((s) => s.getCurrentChapter);
 
@@ -343,7 +432,6 @@ export const CinematicDirector: React.FC = () => {
     );
     const fov = shot.fov ?? 48;
 
-    // Viewport & letterbox-aware headroom protection so upper black bars never clip heads
     if (shot.framing !== 'establishing') {
       const vpH = Math.max(360, size.height);
       const barPx = Math.min(88, Math.max(54, vpH * 0.09));
@@ -397,18 +485,22 @@ export const CinematicDirector: React.FC = () => {
   const protagonistPos = actorPosById.get('char_protagonist') ?? null;
   const sanaPos = actorPosById.get('char_sana') ?? null;
   const explicitLookAtPos = activeShot?.lookAtId ? actorPosById.get(activeShot.lookAtId) ?? null : null;
+  const subText = activeShot?.subtitle ? resolveLocalizedText(activeShot.subtitle as LocalizedText, locale) : '';
 
   return (
     <group name="story-cinematic-actors">
       {seq.actors.map((actor) => {
         const isSpeaker = Boolean(speakerId && actor.characterId === speakerId);
         let lookAtPos: [number, number, number] | null = null;
-        if (activeShot?.lookAtId && actor.characterId !== activeShot.lookAtId && explicitLookAtPos) {
+        if (activeShot?.lookAtId && actor.characterId === speakerId && explicitLookAtPos) {
           lookAtPos = explicitLookAtPos;
+        } else if (activeShot?.lookAtId && actor.characterId !== activeShot.lookAtId && explicitLookAtPos && !isSpeaker) {
+          // Listeners look toward either the active speaker OR the arriving focus character (e.g. Riya entering pond)
+          lookAtPos = speakerPos ?? explicitLookAtPos;
         } else if (isSpeaker) {
-          lookAtPos = actor.characterId === 'char_protagonist' ? sanaPos : protagonistPos;
+          lookAtPos = explicitLookAtPos ?? (actor.characterId === 'char_protagonist' ? sanaPos : protagonistPos);
         } else {
-          lookAtPos = speakerPos;
+          lookAtPos = speakerPos ?? explicitLookAtPos;
         }
         return (
           <CinematicActor
@@ -417,6 +509,9 @@ export const CinematicDirector: React.FC = () => {
             override={activeShot?.actorOverrides?.[actor.characterId]}
             isSpeaking={isSpeaker && Boolean(activeShot?.subtitle)}
             hasVoiceAudio={false}
+            shotId={activeShot?.id ?? ''}
+            shotElapsedSec={activeCinematic.elapsedInShotSec}
+            shotSubtitleText={subText}
             shotEmotion={activeShot?.emotion}
             lookAtPos={lookAtPos}
             paused={activeCinematic.paused}

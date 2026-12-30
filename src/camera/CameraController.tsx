@@ -11,7 +11,7 @@ import { perfMonitor } from '../engine/perfMonitor';
 import { combatLab, useCombatLab } from '../dev/combatLabStore';
 import { useCombatNetwork } from '../multiplayer/combatNetworkStore';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
-import { liveCinematicCamera, liveStoryCombatActors } from '../story/cinematicRuntime';
+import { liveCinematicCamera, liveInteractiveConversation, liveStoryCombatActors } from '../story/cinematicRuntime';
 
 interface CameraControllerProps {
   targetPositionRef: React.MutableRefObject<THREE.Vector3>;
@@ -274,14 +274,52 @@ export const CameraController: React.FC<CameraControllerProps> = ({
       : liveStoryCombatActors.active
         ? { position: { x: liveStoryCombatActors.opponentPos[0], y: liveStoryCombatActors.opponentPos[1], z: liveStoryCombatActors.opponentPos[2] } }
         : preview.opponent;
+    const interactiveActive =
+      liveInteractiveConversation.active &&
+      !liveInteractiveConversation.pausedOutOfRange &&
+      !isInVehicle;
+
     if (combatPlayer && combatOpponent && !isInVehicle) {
       const p = combatPlayer.position, o = combatOpponent.position;
-      const locked = netMe || liveStoryCombatActors.active ? true : useCombatLab.getState().lockOn;
-      focusScratch.current.set((p.x + o.x) / 2, p.y + 1.05, (p.z + o.z) / 2);
-      if (locked) {
-        const behind = Math.atan2(p.x - o.x, p.z - o.z) + 0.72;
+      const locked = netMe
+        ? true
+        : liveStoryCombatActors.active
+          ? liveStoryCombatActors.lockOn
+          : useCombatLab.getState().lockOn;
+      focusScratch.current.set((p.x + o.x) * 0.5, p.y + 1.24, (p.z + o.z) * 0.5);
+      liveStoryCombatActors.cameraYaw = yaw.current;
+      if (locked && lastMouseOrbitAge.current > 0.75) {
+        const behind = Math.atan2(p.x - o.x, p.z - o.z) + 0.58;
         const diff = Math.atan2(Math.sin(behind - yaw.current), Math.cos(behind - yaw.current));
-        yaw.current += diff * (1 - Math.exp(-3 * dt));
+        yaw.current += diff * (1 - Math.exp(-3.4 * dt));
+        cameraYawRef.current = yaw.current;
+        liveStoryCombatActors.cameraYaw = yaw.current;
+      }
+      if (!reducedCameraMotion && lastMouseOrbitAge.current > 0.75) {
+        pitch.current = THREE.MathUtils.lerp(pitch.current, 0.24, 1 - Math.exp(-2.4 * dt));
+      }
+    } else if (interactiveActive) {
+      // Interactive conversation: frame Saleem and active speaker with headroom while
+      // letting manual mouse input freely override automatic camera framing.
+      const sp = liveInteractiveConversation.speakerPos;
+      const isSaleemSpeaker = liveInteractiveConversation.speakerId === 'char_protagonist';
+      const targetWeight = isSaleemSpeaker ? 0.38 : 0.56;
+      const lookY = target.y + 1.46;
+      focusScratch.current.set(
+        THREE.MathUtils.lerp(target.x, sp[0], targetWeight),
+        lookY,
+        THREE.MathUtils.lerp(target.z, sp[2], targetWeight)
+      );
+
+      if (lastMouseOrbitAge.current > 1.15 && !reducedCameraMotion) {
+        // Gentle over-the-shoulder angle behind Saleem toward conversant
+        const toPartnerYaw = Math.atan2(target.x - sp[0], target.z - sp[2]);
+        const otsYaw = toPartnerYaw + (isSaleemSpeaker ? -0.44 : 0.44);
+        const yawDiff = Math.atan2(Math.sin(otsYaw - yaw.current), Math.cos(otsYaw - yaw.current));
+        yaw.current += yawDiff * (1 - Math.exp(-2.2 * dt));
+        cameraYawRef.current = yaw.current;
+        const targetPitch = 0.12;
+        pitch.current = THREE.MathUtils.lerp(pitch.current, targetPitch, 1 - Math.exp(-2.2 * dt));
       }
     }
     currentLookAt.current.lerp(focusScratch.current, 1 - Math.exp(-16 * dt));
@@ -337,10 +375,18 @@ export const CameraController: React.FC<CameraControllerProps> = ({
 
     let baseDist = desiredDistance.current;
     if (combatPlayer && combatOpponent && !isInVehicle) {
-      baseDist = THREE.MathUtils.clamp(2.55 + Math.hypot(
+      baseDist = THREE.MathUtils.clamp(2.95 + Math.hypot(
         combatPlayer.position.x - combatOpponent.position.x,
-        combatPlayer.position.z - combatOpponent.position.z) * 0.48 +
-        (desiredDistance.current - 5.6) * 0.55, 3.15, 6.2);
+        combatPlayer.position.z - combatOpponent.position.z) * 0.45 +
+        (desiredDistance.current - 5.6) * 0.45, 3.5, 6.4);
+    } else if (interactiveActive) {
+      const sp = liveInteractiveConversation.speakerPos;
+      const pairDist = Math.hypot(target.x - sp[0], target.z - sp[2]);
+      baseDist = THREE.MathUtils.clamp(
+        2.75 + pairDist * 0.28 + (desiredDistance.current - 5.6) * 0.45,
+        3.1,
+        5.4
+      );
     }
     if (isInVehicle) {
       const speedRatio = Math.min(
@@ -383,7 +429,13 @@ export const CameraController: React.FC<CameraControllerProps> = ({
             Math.abs(liveVehicleTransform.speedMs) / Math.max(1, liveVehicleTransform.maxSpeedMs)
           ) *
             maxBoost
-        : combatPlayer && combatOpponent ? (recentImpact && !reducedCameraMotion ? 52 : 51) : 60;
+        : combatPlayer && combatOpponent
+          ? recentImpact && !reducedCameraMotion
+            ? 53
+            : 52
+          : interactiveActive
+            ? 52
+            : 60;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.5 * dt));
         camera.updateProjectionMatrix();

@@ -9,6 +9,7 @@ import { multiplayerManager } from './multiplayer/multiplayerManager';
 import { audioManager } from './audio/audioManager';
 import { useProgressionStore } from './missions/progressionStore';
 import { useRaceStore } from './racing/raceStore';
+import { useStoryStore } from './story/storyStore';
 
 const GameEngineLazy = React.lazy(() =>
   import('./engine/GameEngine').then((m) => ({ default: m.GameEngine }))
@@ -54,6 +55,11 @@ const DevDebugOverlayLazy = import.meta.env.DEV
       import('./dev/DevDebugOverlay').then((m) => ({ default: m.DevDebugOverlay }))
     )
   : null;
+const PerfDashboardLazy = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('./dev/PerfDashboard').then((m) => ({ default: m.PerfDashboard }))
+    )
+  : null;
 const CombatMenuLazy = React.lazy(() => import('./combat/CombatMenu').then(m => ({ default: m.CombatMenu })));
 const PhoneOverlayLazy = React.lazy(() =>
   import('./story/PhoneOverlay').then((m) => ({ default: m.PhoneOverlay }))
@@ -75,6 +81,9 @@ const KalyaniPlayerHUDLazy = React.lazy(() =>
 );
 const CoopStoryOverlayLazy = React.lazy(() =>
   import('./multiplayer/CoopStoryOverlay').then((m) => ({ default: m.CoopStoryOverlay }))
+);
+const SanaCompanionMenuLazy = React.lazy(() =>
+  import('./companion/SanaCompanionMenu').then((m) => ({ default: m.SanaCompanionMenu }))
 );
 
 interface EngineBoundaryState {
@@ -116,16 +125,39 @@ export const App: React.FC = () => {
   const compRaceState = useRaceStore((s) => s.raceState);
   const isRacing =
     activeTimeTrial !== null || compRaceState === 'COUNTDOWN' || compRaceState === 'RACING';
+  const campaignMode = useStoryStore((s) => s.campaignMode);
+  const storyCombatStatus = useStoryStore((s) => s.storyCombat.status);
+  const storyMood = useStoryStore((s) => s.storyMood);
+  const hasActiveDialogue = useStoryStore((s) => s.activeDialogue !== null);
 
   useEffect(() => {
     if (phase === 'menu') {
       void audioManager.setMusicTrack('menu');
     } else if (phase === 'playing') {
-      void audioManager.setMusicTrack(isRacing ? 'racing' : 'exploration');
+      if (isRacing) {
+        void audioManager.setMusicTrack('racing');
+      } else if (campaignMode === 'story') {
+        if (storyCombatStatus === 'active') {
+          void audioManager.setMusicTrack('combat_active', 0.85);
+        } else if (storyCombatStatus === 'victory') {
+          void audioManager.setMusicTrack('combat_victory', 0.5);
+        } else if (storyCombatStatus === 'defeat') {
+          void audioManager.setMusicTrack('combat_defeat', 0.5);
+        } else if (storyMood === 'suspense') {
+          void audioManager.setMusicTrack(
+            hasActiveDialogue ? 'combat_confrontation' : 'combat_suspense',
+            0.9
+          );
+        } else {
+          void audioManager.setMusicTrack('exploration');
+        }
+      } else {
+        void audioManager.setMusicTrack('exploration');
+      }
     } else {
       void audioManager.setMusicTrack('none');
     }
-  }, [phase, isRacing]);
+  }, [phase, isRacing, campaignMode, storyCombatStatus, storyMood, hasActiveDialogue]);
 
   useEffect(() => {
     multiplayerManager.tryReconnectSavedSession();
@@ -179,6 +211,7 @@ export const App: React.FC = () => {
           <KalyaniPlayerHUDLazy />
           <ChapterSummaryOverlayLazy />
           <CoopStoryOverlayLazy />
+          <SanaCompanionMenuLazy />
         </Suspense>
       )}
       {phase === 'paused' && (
@@ -196,6 +229,11 @@ export const App: React.FC = () => {
       {DevDebugOverlayLazy && (phase === 'playing' || phase === 'paused') && (
         <Suspense fallback={null}>
           <DevDebugOverlayLazy />
+        </Suspense>
+      )}
+      {PerfDashboardLazy && (phase === 'playing' || phase === 'paused') && (
+        <Suspense fallback={null}>
+          <PerfDashboardLazy />
         </Suspense>
       )}
     </main>

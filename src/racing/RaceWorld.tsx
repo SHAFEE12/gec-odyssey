@@ -736,6 +736,7 @@ export const RaceWorld: React.FC = () => {
         const bikeAssetId =
           isSportRace || i === 1 ? 'vehicle.motorcycle.sports_bike' : 'vehicle.motorcycle.gec_rider';
         const bikeAsset = getCampusAsset(bikeAssetId);
+        const bikeGlbUrl = bikeAsset?.optimizedUrl ?? bikeAsset?.modelUrl;
         const motoFallback = (
           <MotorcycleMesh
             accentColor={rider.accentColor}
@@ -749,9 +750,9 @@ export const RaceWorld: React.FC = () => {
         );
         return (
           <group key={`ai_${riderId}_${i}`} ref={meshRefs[i]} position={[0, -50, 0]}>
-            {useHighDetailVehicleGlb && bikeAsset?.modelUrl ? (
+            {useHighDetailVehicleGlb && bikeGlbUrl ? (
               <MotorcycleGltfView
-                url={bikeAsset.modelUrl}
+                url={bikeGlbUrl}
                 fallback={motoFallback}
                 tiltGroupRef={tiltRefs[i]}
                 steerPivotRef={steerRefs[i]}
@@ -762,8 +763,8 @@ export const RaceWorld: React.FC = () => {
                 showRider
                 lightweightRider
                 riderAccentColor={rider.accentColor}
-                scale={bikeAsset.transform.scale?.[0] ?? 0.94}
-                yOffset={bikeAsset.transform.position[1]}
+                scale={bikeAsset!.transform.scale?.[0] ?? 0.94}
+                yOffset={bikeAsset!.transform.position[1]}
                 vehicleInstanceId={`ai_${riderId}_${i}`}
               />
             ) : (

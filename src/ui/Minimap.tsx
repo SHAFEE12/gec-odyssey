@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { livePlayerTransform, liveVehiclePositions, liveVehicleTransform, useGameStore } from '../state/gameStore';
 import { perfMonitor } from '../engine/perfMonitor';
+import { simulationLoop } from '../engine/simulationLoop';
 import {
   CAMPUS_BUILDINGS_2D,
   CAMPUS_LANDMARKS,
@@ -29,7 +30,6 @@ export const Minimap: React.FC = () => {
   const currentInterior = useGameStore((s) => s.currentInterior);
 
   useEffect(() => {
-    let rafId = 0;
     let lastDrawTime = 0;
     let lastX = Number.NaN;
     let lastZ = Number.NaN;
@@ -38,39 +38,38 @@ export const Minimap: React.FC = () => {
     let lastDestKey = '';
 
     const draw = (now: number) => {
-      if (now - lastDrawTime >= 36) {
-        const px = livePlayerTransform.x;
-        const pz = livePlayerTransform.z;
-        const pyaw = livePlayerTransform.yaw;
-        const state = useGameStore.getState();
-        const interior = state.currentInterior;
-        const dest = state.mapDestination;
-        const destKey = dest ? `${dest.x},${dest.z}` : '';
-        const activeFloor = interior.buildingId ? interior.floor : -1;
-        const vehicleCount = Object.keys(liveVehiclePositions).length;
-        const timeRefresh = now - lastDrawTime >= 350;
+      const px = livePlayerTransform.x;
+      const pz = livePlayerTransform.z;
+      const pyaw = livePlayerTransform.yaw;
+      const state = useGameStore.getState();
+      const interior = state.currentInterior;
+      const dest = state.mapDestination;
+      const destKey = dest ? `${dest.x},${dest.z}` : '';
+      const activeFloor = interior.buildingId ? interior.floor : -1;
+      const vehicleCount = Object.keys(liveVehiclePositions).length;
+      const timeRefresh = now - lastDrawTime >= 350;
 
-        if (
-          timeRefresh ||
-          Math.abs(px - lastX) > 0.03 ||
-          Math.abs(pz - lastZ) > 0.03 ||
-          Math.abs(pyaw - lastYaw) > 0.008 ||
-          activeFloor !== lastFloor ||
-          destKey !== lastDestKey ||
-          vehicleCount === 0
-        ) {
-          lastDrawTime = now;
-          lastX = px;
-          lastZ = pz;
-          lastYaw = pyaw;
-          lastFloor = activeFloor;
-          lastDestKey = destKey;
+      if (
+        timeRefresh ||
+        Math.abs(px - lastX) > 0.03 ||
+        Math.abs(pz - lastZ) > 0.03 ||
+        Math.abs(pyaw - lastYaw) > 0.008 ||
+        activeFloor !== lastFloor ||
+        destKey !== lastDestKey ||
+        vehicleCount === 0
+      ) {
+        lastDrawTime = now;
+        lastX = px;
+        lastZ = pz;
+        lastYaw = pyaw;
+        lastFloor = activeFloor;
+        lastDestKey = destKey;
 
-          const t0 = performance.now();
-          const canvas = canvasRef.current;
-          if (canvas) {
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
+        const t0 = performance.now();
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
               const isIndoor = interior.buildingId !== null;
               const speedFactor =
                 state.playerMode === 'DRIVING'
@@ -370,16 +369,14 @@ export const Minimap: React.FC = () => {
               ctx.beginPath();
               ctx.arc(HALF, HALF, HALF - 2, 0, Math.PI * 2);
               ctx.stroke();
-            }
           }
-          perfMonitor.minimapMs = performance.now() - t0;
         }
+        perfMonitor.minimapMs = performance.now() - t0;
       }
-      rafId = window.requestAnimationFrame(draw);
     };
 
-    rafId = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(rafId);
+    draw(performance.now());
+    return simulationLoop.subscribeUiCanvas(draw, 72);
   }, []);
 
   const badgeText = currentInterior.buildingId

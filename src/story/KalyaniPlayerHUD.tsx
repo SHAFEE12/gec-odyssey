@@ -4,20 +4,39 @@ import { useStoryStore } from './storyStore';
 
 const KALYANI_URL = '/assets/audio/music/kalyani.mp3';
 
+function formatTrackTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
 export const KalyaniPlayerHUD: React.FC = () => {
   const phase = useGameStore((s) => s.phase);
   const kalyaniPlayerOpen = useStoryStore((s) => s.kalyaniPlayerOpen);
   const setKalyaniPlayerOpen = useStoryStore((s) => s.setKalyaniPlayerOpen);
   const activeDialogue = useStoryStore((s) => s.activeDialogue);
+  const incomingCall = useStoryStore((s) => s.incomingCall);
   const locale = useStoryStore((s) => s.locale);
 
   const [available, setAvailable] = useState<boolean | null>(null);
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(0.55);
+  const [trackTime, setTrackTime] = useState({ current: 0, duration: 0 });
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (!kalyaniPlayerOpen) return;
+    if (!kalyaniPlayerOpen) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+        audioRef.current = null;
+      }
+      setPlaying(false);
+      setTrackTime({ current: 0, duration: 0 });
+      return;
+    }
     let cancelled = false;
     fetch(KALYANI_URL, { method: 'HEAD' })
       .then((res) => {
@@ -44,14 +63,16 @@ export const KalyaniPlayerHUD: React.FC = () => {
     };
   }, []);
 
-  // Duck volume smoothly during hands-free phone call (Scene 11)
+  // Duck volume smoothly during ringing call or second-call phone conversation
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const isHandsFreeCall =
-      activeDialogue?.source === 'hands_free' && activeDialogue.treeId === 'dlg_s11_second_call';
-    audio.volume = isHandsFreeCall ? volume * 0.2 : volume;
-  }, [volume, activeDialogue]);
+    const isPhoneBusy =
+      Boolean(incomingCall) ||
+      activeDialogue?.treeId === 'dlg_s11_second_call' ||
+      activeDialogue?.source === 'phone';
+    audio.volume = isPhoneBusy ? volume * 0.2 : volume;
+  }, [volume, activeDialogue, incomingCall]);
 
   if (phase !== 'playing' || !kalyaniPlayerOpen || available !== true) return null;
 
@@ -61,7 +82,16 @@ export const KalyaniPlayerHUD: React.FC = () => {
       const el = new Audio(KALYANI_URL);
       el.loop = false;
       el.volume = volume;
-      el.onended = () => setPlaying(false);
+      el.onloadedmetadata = () => {
+        setTrackTime({ current: el.currentTime, duration: el.duration });
+      };
+      el.ontimeupdate = () => {
+        setTrackTime({ current: el.currentTime, duration: el.duration || 0 });
+      };
+      el.onended = () => {
+        setPlaying(false);
+        setTrackTime((t) => ({ current: 0, duration: t.duration }));
+      };
       audioRef.current = el;
     }
     if (playing) {
@@ -108,7 +138,14 @@ export const KalyaniPlayerHUD: React.FC = () => {
           <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', textTransform: 'uppercase', color: '#94a3b8' }}>
             {locale === 'hi' ? 'म्यूज़िक प्लेयर' : 'Audio Player'}
           </div>
-          <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>Kalyani</div>
+          <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
+            Kalyani
+            {trackTime.duration > 0 && (
+              <span style={{ fontSize: '0.72rem', fontWeight: 400, color: '#94a3b8', marginLeft: 8 }}>
+                {formatTrackTime(trackTime.current)} / {formatTrackTime(trackTime.duration)}
+              </span>
+            )}
+          </div>
         </div>
         <button
           type="button"

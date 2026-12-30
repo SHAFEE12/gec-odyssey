@@ -1,3 +1,4 @@
+import { getNormalizedAvatarScale } from '../../shared/character/avatarCatalog';
 import { getSelectedPlayerAvatarUrl } from '../character/characterStore';
 import { ALL_CHARACTER_ANIM_STATES, mapAnimationClips } from '../character/skeletalAnimationAdapter';
 import { mapCombatClips, REQUIRED_COMBAT_CLIPS } from '../combat/combatAnimation';
@@ -39,7 +40,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Protagonist · College Student', hi: 'मुख्य पात्र · कॉलेज छात्र' },
     affiliation: { en: 'GEC Sheikhpura', hi: 'GEC शेखपुरा' },
     modelUrl: getSelectedPlayerAvatarUrl(),
-    scale: 1.22,
+    scale: getNormalizedAvatarScale(getSelectedPlayerAvatarUrl()),
     appearance: {
       gender: 'male',
       build: 'User-selected playable avatar rig',
@@ -87,7 +88,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Saleem’s Girlfriend', hi: 'सलीम की साथी' },
     affiliation: { en: 'GEC Sheikhpura', hi: 'GEC शेखपुरा' },
     modelUrl: '/assets/models/model%20(12).glb',
-    scale: 1.22,
+    scale: getNormalizedAvatarScale('/assets/models/model%20(12).glb'),
     appearance: {
       gender: 'female',
       build: '54-joint dynamic Avaturn rig (model (12).glb)',
@@ -132,7 +133,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Close Friend', hi: 'करीबी दोस्त' },
     affiliation: { en: 'GEC Sheikhpura', hi: 'GEC शेखपुरा' },
     modelUrl: '/assets/models/model%20(13).glb',
-    scale: 1.22,
+    scale: getNormalizedAvatarScale('/assets/models/model%20(13).glb'),
     appearance: {
       gender: 'female',
       build: '54-joint dynamic Avaturn rig (model (13).glb)',
@@ -177,7 +178,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Main Antagonist', hi: 'मुख्य प्रतिपक्षी' },
     affiliation: { en: 'Abandoned Kiln Yard Crew', hi: 'ईंट भट्ठा समूह' },
     modelUrl: '/assets/models/model%20(2).glb',
-    scale: 1.22,
+    scale: getNormalizedAvatarScale('/assets/models/model%20(2).glb'),
     appearance: {
       gender: 'male',
       build: '54-joint dynamic Avaturn rig (model (2).glb)',
@@ -220,7 +221,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Vikram’s Companion', hi: 'विक्रम का साथी' },
     affiliation: { en: 'Abandoned Kiln Yard Crew', hi: 'ईंट भट्ठा समूह' },
     modelUrl: '/assets/models/model%20(1).glb',
-    scale: 1.22,
+    scale: getNormalizedAvatarScale('/assets/models/model%20(1).glb'),
     appearance: {
       gender: 'male',
       build: '54-joint dynamic Avaturn rig (model (1).glb)',
@@ -263,7 +264,7 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
     role: { en: 'Vikram’s Companion', hi: 'विक्रम का साथी' },
     affiliation: { en: 'Abandoned Kiln Yard Crew', hi: 'ईंट भट्ठा समूह' },
     modelUrl: '/assets/models/model%20(1).glb',
-    scale: 1.25,
+    scale: getNormalizedAvatarScale('/assets/models/model%20(1).glb'),
     appearance: {
       gender: 'male',
       build: '54-joint dynamic Avaturn rig (model (1).glb)',
@@ -345,9 +346,11 @@ export const STORY_CHARACTERS: Record<StoryCharacterId, StoryCharacterDef> = {
 
 export function getStoryCharacter(id: StoryCharacterId): StoryCharacterDef {
   if (id === 'char_protagonist') {
+    const modelUrl = getSelectedPlayerAvatarUrl();
     return {
       ...STORY_CHARACTERS.char_protagonist,
-      modelUrl: getSelectedPlayerAvatarUrl(),
+      modelUrl,
+      scale: getNormalizedAvatarScale(modelUrl),
     };
   }
   return STORY_CHARACTERS[id];

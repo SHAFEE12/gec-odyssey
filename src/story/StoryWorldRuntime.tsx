@@ -6,14 +6,27 @@ import { audioManager } from '../audio/audioManager';
 import { assetManager } from '../assets/assetManager';
 import { AvatarGltfView } from '../character/AvatarGltfView';
 import { computeCharacterPose, computeStrideCadence, createNeutralPose, lerpCharacterPose } from '../character/characterAnimator';
+import {
+  applyConversationPoseEnhancements,
+  ConversationActPlan,
+  createGazeTracker,
+  getCharacterTimeOffset,
+  resolveConversationActPlan,
+  resolveWalkClipPlan,
+} from '../character/conversationAnimator';
 import { createDefaultFacialInput, FacialDriverInput } from '../character/facialAnimationDriver';
+import { createSocialAnimationPlayer } from '../character/socialAnimationPlayer';
 import { livePlayerTransform, useGameStore } from '../state/gameStore';
 import { CHAPTER_ONE_KILN_YARD } from './chapterOneData';
 import { getStoryCharacter } from './characterRegistry';
+import { liveInteractiveConversation } from './cinematicRuntime';
+import { useSanaCompanionStore } from '../companion/sanaCompanionStore';
+import { findSafeCompanionSpawn } from '../companion/sanaNavigation';
+import { SanaCompanionController } from '../companion/SanaCompanionController';
 import { StoryCombatController } from './StoryCombatController';
 import { CinematicDirector } from './CinematicDirector';
 import { useStoryStore } from './storyStore';
-import { resolveLocalizedText } from './storyTypes';
+import { EmotionState, resolveLocalizedText, StoryCharacterId } from './storyTypes';
 
 export interface StoryWorldInteractable {
   id: string;
@@ -76,32 +89,91 @@ export function triggerStoryInteractable(item: StoryWorldInteractable): void {
 }
 
 const StoryYardNpc: React.FC<{
+  characterId: StoryCharacterId;
   modelUrl: string;
   scale: number;
   position: [number, number, number];
   yaw: number;
-}> = ({ modelUrl, scale, position, yaw }) => {
+  baseEmotion?: EmotionState;
+  speakingDialogueId?: string | null;
+}> = ({ characterId, modelUrl, scale, position, yaw, baseEmotion = 'guarded', speakingDialogueId }) => {
+  const groupRef = useRef<THREE.Group>(null);
+  const currentYawRef = useRef(yaw);
+  const seedOffset = useMemo(() => getCharacterTimeOffset(characterId), [characterId]);
   const poseRef = useRef(createNeutralPose());
+  const targetPoseRef = useRef(createNeutralPose());
   const facialStateRef = useRef<FacialDriverInput>(createDefaultFacialInput());
   const lookAtVecRef = useRef(new THREE.Vector3());
+  const hasLookRef = useRef(false);
+  const idleTimeRef = useRef(seedOffset);
+  const playSocial = useMemo(createSocialAnimationPlayer, []);
+  const trackGaze = useMemo(createGazeTracker, []);
+  const planRef = useRef<ConversationActPlan>({
+    clipName: null,
+    mask: 'upper_body',
+    maxWeight: 0,
+    playbackRate: 1,
+    timeOffsetSec: seedOffset,
+    nodAmount: 0,
+    isListening: true,
+  });
 
-  useFrame(({ clock }) => {
-    computeCharacterPose('idle', clock.elapsedTime, poseRef.current);
-    const dist = Math.hypot(
-      livePlayerTransform.x - (CHAPTER_ONE_KILN_YARD.x + position[0]),
-      livePlayerTransform.z - (CHAPTER_ONE_KILN_YARD.z + position[2])
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    idleTimeRef.current += dt;
+    const worldX = CHAPTER_ONE_KILN_YARD.x + position[0];
+    const worldZ = CHAPTER_ONE_KILN_YARD.z + position[2];
+    const dist = Math.hypot(livePlayerTransform.x - worldX, livePlayerTransform.z - worldZ);
+
+    const view = useStoryStore.getState().getCurrentDialogueView();
+    const isSpeakingHere = Boolean(
+      speakingDialogueId && view && view.treeId === speakingDialogueId && view.speakerId === characterId
     );
-    if (dist < 14) {
-      lookAtVecRef.current.set(livePlayerTransform.x, livePlayerTransform.y + 0.7, livePlayerTransform.z);
+    const activeEmotion: EmotionState = isSpeakingHere ? view!.emotion : baseEmotion;
+
+    if (dist < 16 || isSpeakingHere) {
+      lookAtVecRef.current.set(livePlayerTransform.x, livePlayerTransform.y + 1.5, livePlayerTransform.z);
+      hasLookRef.current = true;
       facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
-      facialStateRef.current.emotion = 'guarded';
+      facialStateRef.current.emotion = activeEmotion;
     } else {
+      hasLookRef.current = false;
       facialStateRef.current.lookAtWorldPos = null;
       facialStateRef.current.emotion = 'neutral';
     }
+
+    const lineElapsedSec =
+      view?.lineStartedAtMs !== undefined ? Math.max(0, (Date.now() - view.lineStartedAtMs) / 1000) : 0;
+    const plan = resolveConversationActPlan({
+      characterId,
+      isSeated: false,
+      isSpeaking: isSpeakingHere,
+      isWalking: false,
+      isTransitioningSitStand: false,
+      emotion: activeEmotion,
+      lineElapsedSec,
+      lineText: view?.text,
+      idleTimeSec: idleTimeRef.current,
+    });
+    planRef.current = plan;
+
+    computeCharacterPose('idle', idleTimeRef.current, targetPoseRef.current);
+    applyConversationPoseEnhancements(
+      targetPoseRef.current,
+      plan,
+      idleTimeRef.current,
+      seedOffset,
+      activeEmotion
+    );
+    lerpCharacterPose(poseRef.current, targetPoseRef.current, 1 - Math.exp(-10 * dt));
+
+    if (groupRef.current) {
+      groupRef.current.rotation.y = currentYawRef.current;
+    }
   });
+
   return (
-    <group position={position} rotation={[0, yaw, 0]}>
+    <group ref={groupRef} position={position} rotation={[0, yaw, 0]}>
       <AvatarGltfView
         url={modelUrl}
         poseRef={poseRef}
@@ -109,6 +181,190 @@ const StoryYardNpc: React.FC<{
         fallback={null}
         animationLod
         facialStateRef={facialStateRef}
+        afterPose={(root, dt) => {
+          const plan = planRef.current;
+          playSocial(root, plan.clipName, dt, {
+            mask: plan.mask,
+            maxWeight: plan.maxWeight,
+            playbackRate: plan.playbackRate,
+            timeOffsetSec: plan.timeOffsetSec,
+          });
+          const g = trackGaze(root, hasLookRef.current ? lookAtVecRef.current : null, dt, {
+            seated: false,
+            relaxFingersWeight: 1 - plan.maxWeight,
+          });
+          if (g.recommendedBodyTurnRad !== 0) {
+            currentYawRef.current += g.recommendedBodyTurnRad * Math.min(1, 2.8 * dt);
+          }
+        }}
+      />
+    </group>
+  );
+};
+
+const COURTYARD_CAST_CONFIG: Record<
+  'char_vikram' | 'char_sana' | 'char_riya',
+  { pos: [number, number, number]; yaw: number; defaultEmotion: EmotionState }
+> = {
+  char_vikram: { pos: [300, 0.04, 21.2], yaw: 0, defaultEmotion: 'guarded' },
+  char_sana: { pos: [301.8, 0.04, 19.6], yaw: -0.25, defaultEmotion: 'tense' },
+  char_riya: { pos: [298.4, 0.04, 22.8], yaw: 0.45, defaultEmotion: 'guarded' },
+};
+
+const CourtyardInteractiveActor: React.FC<{
+  characterId: 'char_vikram' | 'char_sana' | 'char_riya';
+  modelUrl: string;
+  scale: number;
+}> = ({ characterId, modelUrl, scale }) => {
+  const cfg = COURTYARD_CAST_CONFIG[characterId];
+  const groupRef = useRef<THREE.Group>(null);
+  const currentYawRef = useRef(cfg.yaw);
+  const targetYawRef = useRef(cfg.yaw);
+  const seedOffset = useMemo(() => getCharacterTimeOffset(characterId), [characterId]);
+  const poseRef = useRef(createNeutralPose());
+  const targetPoseRef = useRef(createNeutralPose());
+  const facialStateRef = useRef<FacialDriverInput>(createDefaultFacialInput());
+  const lookAtVecRef = useRef(new THREE.Vector3());
+  const hasLookRef = useRef(false);
+  const idleTimeRef = useRef(seedOffset);
+  const playSocial = useMemo(createSocialAnimationPlayer, []);
+  const trackGaze = useMemo(createGazeTracker, []);
+  const planRef = useRef<ConversationActPlan>({
+    clipName: null,
+    mask: 'upper_body',
+    maxWeight: 0,
+    playbackRate: 1,
+    timeOffsetSec: seedOffset,
+    nodAmount: 0,
+    isListening: true,
+  });
+
+  useEffect(() => {
+    liveInteractiveConversation.actorPositions[characterId] = [...cfg.pos];
+    return () => {
+      delete liveInteractiveConversation.actorPositions[characterId];
+    };
+  }, [characterId, cfg.pos]);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    idleTimeRef.current += dt;
+    const view = useStoryStore.getState().getCurrentDialogueView();
+    const isInteractive = view?.source === 'interactive';
+    const isSpeaker = Boolean(isInteractive && view?.speakerId === characterId);
+
+    // Sana & Vikram react visibly to Saleem walking around them and to current speaker
+    const playerTargetPos: [number, number, number] = [
+      livePlayerTransform.x,
+      livePlayerTransform.y + 0.5,
+      livePlayerTransform.z,
+    ];
+    let lookWorld: [number, number, number] = playerTargetPos;
+    if (isInteractive && !liveInteractiveConversation.pausedOutOfRange && view) {
+      if (isSpeaker) {
+        if (characterId === 'char_sana' && view.lineId === 'c7_4') {
+          lookWorld = playerTargetPos;
+        } else {
+          lookWorld = playerTargetPos;
+        }
+      } else if (view.speakerId !== characterId) {
+        if (view.speakerId === 'char_protagonist') {
+          lookWorld = playerTargetPos;
+        } else {
+          const sp = liveInteractiveConversation.actorPositions[view.speakerId];
+          if (sp) lookWorld = sp;
+        }
+      }
+    }
+
+    const activeEmotion: EmotionState = isSpeaker
+      ? view!.emotion
+      : characterId === 'char_sana' && liveInteractiveConversation.riyaEntered
+        ? 'angry'
+        : cfg.defaultEmotion;
+
+    const dxP = lookWorld[0] - cfg.pos[0];
+    const dzP = lookWorld[2] - cfg.pos[2];
+    if (dxP * dxP + dzP * dzP > 0.25) {
+      // Smoothly orient torso toward whoever is speaking or toward Saleem when close
+      const distPlayer = Math.hypot(livePlayerTransform.x - cfg.pos[0], livePlayerTransform.z - cfg.pos[2]);
+      if (distPlayer < 14 || isSpeaker) {
+        targetYawRef.current = Math.atan2(dxP, dzP);
+      }
+    }
+
+    const yDiff = Math.atan2(
+      Math.sin(targetYawRef.current - currentYawRef.current),
+      Math.cos(targetYawRef.current - currentYawRef.current)
+    );
+    currentYawRef.current += yDiff * (1 - Math.exp(-3.4 * dt));
+
+    if (groupRef.current) {
+      groupRef.current.rotation.y = currentYawRef.current;
+    }
+
+    lookAtVecRef.current.set(lookWorld[0], lookWorld[1] + 1.54, lookWorld[2]);
+    hasLookRef.current = true;
+    facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
+    facialStateRef.current.emotion = activeEmotion;
+    facialStateRef.current.isSpeaking = false;
+
+    const lineElapsedSec =
+      view?.lineStartedAtMs !== undefined ? Math.max(0, (Date.now() - view.lineStartedAtMs) / 1000) : 0;
+
+    // Preserve natural cold/laugh contrast for Riya's reveal line
+    const explicitClip =
+      isSpeaker && characterId === 'char_riya' && view?.lineId === 'c7_1'
+        ? 'social_laughing'
+        : undefined;
+
+    const plan = resolveConversationActPlan({
+      characterId,
+      isSeated: false,
+      isSpeaking: isSpeaker && !liveInteractiveConversation.pausedOutOfRange,
+      isWalking: false,
+      isTransitioningSitStand: false,
+      emotion: activeEmotion,
+      explicitClip,
+      lineElapsedSec,
+      lineText: view?.text,
+      idleTimeSec: idleTimeRef.current,
+    });
+    planRef.current = plan;
+
+    computeCharacterPose('idle', idleTimeRef.current, targetPoseRef.current);
+    applyConversationPoseEnhancements(
+      targetPoseRef.current,
+      plan,
+      idleTimeRef.current,
+      seedOffset,
+      activeEmotion
+    );
+    lerpCharacterPose(poseRef.current, targetPoseRef.current, 1 - Math.exp(-10 * dt));
+  });
+
+  return (
+    <group ref={groupRef} position={cfg.pos} rotation={[0, cfg.yaw, 0]}>
+      <AvatarGltfView
+        url={modelUrl}
+        poseRef={poseRef}
+        scale={scale}
+        fallback={null}
+        animationLod={false}
+        facialStateRef={facialStateRef}
+        afterPose={(root, dt) => {
+          const plan = planRef.current;
+          playSocial(root, plan.clipName, dt, {
+            mask: plan.mask,
+            maxWeight: plan.maxWeight,
+            playbackRate: plan.playbackRate,
+            timeOffsetSec: plan.timeOffsetSec,
+          });
+          trackGaze(root, hasLookRef.current ? lookAtVecRef.current : null, dt, {
+            seated: false,
+            relaxFingersWeight: 1 - plan.maxWeight,
+          });
+        }}
       />
     </group>
   );
@@ -126,7 +382,20 @@ const SanaFollowerNpc: React.FC<{
   const targetPoseRef = useRef(createNeutralPose());
   const facialStateRef = useRef<FacialDriverInput>(createDefaultFacialInput());
   const lookAtVecRef = useRef(new THREE.Vector3());
+  const hasLookRef = useRef(false);
   const walkCycleRef = useRef(0);
+  const walkElapsedRef = useRef(0);
+  const playSocial = useMemo(createSocialAnimationPlayer, []);
+  const trackGaze = useMemo(createGazeTracker, []);
+  const walkPlanRef = useRef<ConversationActPlan>({
+    clipName: null,
+    mask: 'upper_body',
+    maxWeight: 0,
+    playbackRate: 1,
+    timeOffsetSec: 0,
+    nodAmount: 0,
+    isListening: false,
+  });
 
   useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -136,18 +405,23 @@ const SanaFollowerNpc: React.FC<{
     const dz = livePlayerTransform.z - posRef.current.z;
     const dist = Math.hypot(dx, dz);
 
-    if (following && dist > 2.2) {
-      const speed = dist > 5 ? 3.2 : 2.1;
-      const step = Math.min(dist - 1.8, speed * dt);
+    if (following && dist > 1.35) {
+      const speed = dist > 4.2 ? 3.5 : 2.3;
+      const step = Math.min(dist - 1.05, speed * dt);
       posRef.current.x += (dx / dist) * step;
       posRef.current.z += (dz / dist) * step;
       yawRef.current = Math.atan2(dx, dz);
       walkCycleRef.current += dt * computeStrideCadence('walk', speed);
+      walkElapsedRef.current += dt;
+      walkPlanRef.current = resolveWalkClipPlan('female', walkElapsedRef.current, 0);
       computeCharacterPose('walk', walkCycleRef.current, targetPoseRef.current);
     } else {
       if (dist > 0.4) {
         yawRef.current = Math.atan2(dx, dz);
       }
+      walkElapsedRef.current = 0;
+      walkPlanRef.current.clipName = null;
+      walkPlanRef.current.maxWeight = 0;
       computeCharacterPose('idle', clock.elapsedTime, targetPoseRef.current);
     }
 
@@ -156,10 +430,12 @@ const SanaFollowerNpc: React.FC<{
     groupRef.current.rotation.y = yawRef.current;
 
     if (dist < 14) {
-      lookAtVecRef.current.set(livePlayerTransform.x, livePlayerTransform.y + 0.7, livePlayerTransform.z);
+      lookAtVecRef.current.set(livePlayerTransform.x, livePlayerTransform.y + 0.78, livePlayerTransform.z);
+      hasLookRef.current = true;
       facialStateRef.current.lookAtWorldPos = lookAtVecRef.current;
       facialStateRef.current.emotion = following ? 'warm' : 'vulnerable';
     } else {
+      hasLookRef.current = false;
       facialStateRef.current.lookAtWorldPos = null;
       facialStateRef.current.emotion = 'neutral';
     }
@@ -174,6 +450,20 @@ const SanaFollowerNpc: React.FC<{
         fallback={null}
         animationLod
         facialStateRef={facialStateRef}
+        afterPose={(root, dt) => {
+          const plan = walkPlanRef.current;
+          playSocial(root, plan.clipName, dt, {
+            mask: plan.mask,
+            maxWeight: plan.maxWeight,
+            playbackRate: plan.playbackRate,
+            timeOffsetSec: plan.timeOffsetSec,
+            loop: plan.loop,
+          });
+          trackGaze(root, hasLookRef.current ? lookAtVecRef.current : null, dt, {
+            seated: false,
+            relaxFingersWeight: 0,
+          });
+        }}
       />
     </group>
   );
@@ -189,6 +479,7 @@ export const StoryWorldRuntime: React.FC = () => {
   const storyCombat = useStoryStore((s) => s.storyCombat);
   const discoveredClues = useStoryStore((s) => s.discoveredClues);
   const rescuedSana = useStoryStore((s) => Boolean(s.flags.sana_following));
+  const riyaEntered = useStoryStore((s) => Boolean(s.flags.riya_entered));
   const sanaPassengerVehicleId = useStoryStore((s) => s.sanaPassengerVehicleId);
 
   const [kilnNearby, setKilnNearby] = useState(false);
@@ -241,11 +532,17 @@ export const StoryWorldRuntime: React.FC = () => {
       tinMat.dispose();
       crateMat.dispose();
       liveStoryInteractable.current = null;
+      liveInteractiveConversation.active = false;
+      liveInteractiveConversation.pausedOutOfRange = false;
     };
   }, [brickMat, sootMat, dirtMat, rustMat, tinMat, crateMat]);
 
   useEffect(() => {
-    audioManager.setStoryMood(campaignMode === 'story' ? storyMood : 'normal');
+    const resolvedMood = campaignMode === 'story' ? storyMood : 'normal';
+    audioManager.setStoryMood(resolvedMood);
+    if (resolvedMood === 'suspense' || resolvedMood === 'combat') {
+      void audioManager.preloadCombatAudio();
+    }
   }, [campaignMode, storyMood]);
 
   useEffect(() => {
@@ -253,17 +550,72 @@ export const StoryWorldRuntime: React.FC = () => {
   }, [dialogueVolume]);
 
   useFrame((_, delta) => {
+    const store = useStoryStore.getState();
+    const px = livePlayerTransform.x;
+    const pz = livePlayerTransform.z;
+
+    // Synchronize interactive conversation runtime every frame so camera framing,
+    // speaker focus, and gesture timers remain 100% responsive with zero throttle lag.
+    const dlgView =
+      phase === 'playing' && store.campaignMode === 'story'
+        ? store.getCurrentDialogueView()
+        : null;
+    if (
+      dlgView &&
+      dlgView.source === 'interactive' &&
+      !store.activeCinematic &&
+      store.storyCombat.status !== 'active'
+    ) {
+      const ac = dlgView.arenaCenter ?? [300, 0, 23];
+      const ar = dlgView.arenaRadius ?? 13.5;
+      const distArena = Math.hypot(px - ac[0], pz - ac[2]);
+      const outOfRange = distArena > ar;
+      if (outOfRange !== store.conversationOutOfRange) {
+        store.setConversationOutOfRange(outOfRange);
+      }
+
+      liveInteractiveConversation.active = true;
+      liveInteractiveConversation.pausedOutOfRange = outOfRange;
+      liveInteractiveConversation.speakerId = dlgView.speakerId;
+      liveInteractiveConversation.arenaCenter[0] = ac[0];
+      liveInteractiveConversation.arenaCenter[1] = ac[1];
+      liveInteractiveConversation.arenaCenter[2] = ac[2];
+      liveInteractiveConversation.arenaRadius = ar;
+      liveInteractiveConversation.emotion = dlgView.emotion;
+      liveInteractiveConversation.lineId = dlgView.lineId ?? '';
+      liveInteractiveConversation.lineText = dlgView.text;
+      liveInteractiveConversation.lineElapsedSec =
+        dlgView.lineStartedAtMs !== undefined
+          ? Math.max(0, (Date.now() - dlgView.lineStartedAtMs) / 1000)
+          : 0;
+      liveInteractiveConversation.riyaEntered = Boolean(store.flags.riya_entered);
+
+      const spActor = liveInteractiveConversation.actorPositions[dlgView.speakerId];
+      if (spActor) {
+        liveInteractiveConversation.speakerPos[0] = spActor[0];
+        liveInteractiveConversation.speakerPos[1] = spActor[1];
+        liveInteractiveConversation.speakerPos[2] = spActor[2];
+      } else {
+        const vk = liveInteractiveConversation.actorPositions.char_vikram ?? [300, 0.04, 21.2];
+        liveInteractiveConversation.speakerPos[0] = vk[0];
+        liveInteractiveConversation.speakerPos[1] = vk[1];
+        liveInteractiveConversation.speakerPos[2] = vk[2];
+      }
+    } else {
+      if (store.conversationOutOfRange) {
+        store.setConversationOutOfRange(false);
+      }
+      liveInteractiveConversation.active = false;
+      liveInteractiveConversation.pausedOutOfRange = false;
+    }
+
     if (phase !== 'playing') return;
     const dt = Math.min(delta, 0.05);
-    const store = useStoryStore.getState();
 
     // Update proximity for lazy mounting of the fictional Brick Kiln Yard
     pollTimerRef.current += dt;
     if (pollTimerRef.current < 0.25) return;
     pollTimerRef.current = 0;
-
-    const px = livePlayerTransform.x;
-    const pz = livePlayerTransform.z;
     const distKiln = Math.hypot(px - CHAPTER_ONE_KILN_YARD.x, pz - CHAPTER_ONE_KILN_YARD.z);
     const nearKiln = distKiln < (kilnNearbyRef.current ? 190 : 165);
     if (nearKiln !== kilnNearbyRef.current) {
@@ -271,15 +623,21 @@ export const StoryWorldRuntime: React.FC = () => {
       setKilnNearby(nearKiln);
     }
 
-    // Handle Continue Exploring with Sana still riding along back to campus
+    // Safety net: if player is ON_FOOT in free_roam while Sana is still marked on a passenger seat,
+    // cleanly step her off to a collision-checked position beside Saleem instead of vanishing.
     if (store.campaignMode === 'free_roam' && store.sanaPassengerVehicleId) {
-      const distCampus = Math.hypot(px, pz);
-      if (distCampus <= 95 && useGameStore.getState().playerMode === 'ON_FOOT') {
-        store.setSanaPassengerVehicleId(null);
-        useGameStore.getState().showInteractionToast(
-          store.locale === 'hi' ? 'सना कॉलेज पहुँच गई' : 'Back at Campus',
-          store.locale === 'hi' ? 'सना सुरक्षित कॉलेज पहुँच गई है।' : 'Sana stepped off safely back at campus.'
-        );
+      if (useGameStore.getState().playerMode === 'ON_FOOT') {
+        const comp = useSanaCompanionStore.getState();
+        const safePos = findSafeCompanionSpawn({
+          anchorX: livePlayerTransform.x,
+          anchorY: Math.max(0.04, livePlayerTransform.y - 0.8),
+          anchorZ: livePlayerTransform.z,
+          anchorYaw: livePlayerTransform.yaw,
+          playerX: livePlayerTransform.x,
+          playerZ: livePlayerTransform.z,
+          sideDist: 1.65,
+        });
+        comp.dismountPassenger(safePos, livePlayerTransform.yaw);
       }
     }
 
@@ -351,7 +709,7 @@ export const StoryWorldRuntime: React.FC = () => {
       }
     }
 
-    // Scene 06 & 07: Enter the courtyard -> trigger cinematic reveal & betrayal
+    // Scene 06 & 07: Enter the courtyard -> establishing intro then interactive confrontation
     if (
       store.currentSceneId === 'ch1_s06_s07_courtyard' &&
       !store.flags.courtyard_reveal_done &&
@@ -360,9 +718,9 @@ export const StoryWorldRuntime: React.FC = () => {
       gameState.playerMode === 'ON_FOOT'
     ) {
       const distCourtyard = Math.hypot(px - 303, pz - 28);
-      if (distCourtyard <= 6.0) {
+      if (distCourtyard <= 6.5) {
         store.applyEffects([{ type: 'set_flag', key: 'courtyard_reveal_done', value: true }]);
-        store.startCinematic('cin_s06_s07_courtyard_reveal');
+        store.startCinematic('cin_s06_courtyard_intro');
       }
     }
 
@@ -413,13 +771,14 @@ export const StoryWorldRuntime: React.FC = () => {
       if (
         returnDriveTimerRef.current >= 60.0 &&
         !store.flags.triggered_second_call &&
+        !store.incomingCall &&
         !store.activeDialogue
       ) {
         store.applyEffects([
           { type: 'set_flag', key: 'triggered_second_call', value: true },
           { type: 'advance_scene', sceneId: 'ch1_s11_second_call', saveCheckpoint: false },
         ]);
-        store.startDialogue('dlg_s11_second_call', 'hands_free');
+        store.triggerIncomingCall('call_unknown_2');
       }
     } else if (
       store.currentSceneId !== 'ch1_s10_return_music' &&
@@ -503,9 +862,16 @@ export const StoryWorldRuntime: React.FC = () => {
   const assoc1 = getStoryCharacter('char_assoc_1');
   const assoc2 = getStoryCharacter('char_assoc_2');
   const sana = getStoryCharacter('char_sana');
+  const vikram = getStoryCharacter('char_vikram');
+  const riya = getStoryCharacter('char_riya');
   const showEntranceAssociates =
     campaignMode === 'story' &&
     currentSceneId === 'ch1_s05_arrival_investigation' &&
+    !activeCinematic &&
+    storyCombat.status !== 'active';
+  const showCourtyardCast =
+    campaignMode === 'story' &&
+    currentSceneId === 'ch1_s06_s07_courtyard' &&
     !activeCinematic &&
     storyCombat.status !== 'active';
   const showRescueSana =
@@ -521,6 +887,7 @@ export const StoryWorldRuntime: React.FC = () => {
     <group name="story-world-runtime">
       <CinematicDirector />
       <StoryCombatController />
+      <SanaCompanionController />
 
       {/* Provisional Fictional External Location: Old Brick Kiln Yard [300, 0, 28] */}
       {kilnNearby && (
@@ -538,7 +905,7 @@ export const StoryWorldRuntime: React.FC = () => {
             <planeGeometry args={[7.0, 7.0]} />
             <meshBasicMaterial map={contactShadowTex} transparent opacity={0.68} depthWrite={false} />
           </mesh>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[5.5, 0.032, -6.5]}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[8.0, 0.032, -6.5]}>
             <planeGeometry args={[9.0, 3.6]} />
             <meshBasicMaterial map={contactShadowTex} transparent opacity={0.62} depthWrite={false} />
           </mesh>
@@ -564,21 +931,21 @@ export const StoryWorldRuntime: React.FC = () => {
               <cylinderGeometry args={[0.98, 1.0, 0.48, 12]} />
             </mesh>
 
-            {/* Weathered shed back wall & corrugated lean-to roof */}
-            <CuboidCollider args={[3.4, 1.5, 0.35]} position={[5.5, 1.5, -6.5]} />
-            <mesh position={[5.5, 1.5, -6.5]} castShadow receiveShadow material={brickMat}>
+            {/* Weathered shed back wall & corrugated lean-to roof (shifted east clear of courtyard combat pad) */}
+            <CuboidCollider args={[3.4, 1.5, 0.35]} position={[8.0, 1.5, -6.5]} />
+            <mesh position={[8.0, 1.5, -6.5]} castShadow receiveShadow material={brickMat}>
               <boxGeometry args={[6.8, 3.0, 0.7]} />
             </mesh>
-            <mesh position={[5.5, 3.08, -6.5]} material={sootMat}>
+            <mesh position={[8.0, 3.08, -6.5]} material={sootMat}>
               <boxGeometry args={[7.0, 0.16, 0.85]} />
             </mesh>
-            <mesh position={[5.5, 3.05, -5.2]} rotation={[0.16, 0, 0]} castShadow material={tinMat}>
+            <mesh position={[8.0, 3.05, -5.2]} rotation={[0.16, 0, 0]} castShadow material={tinMat}>
               <boxGeometry args={[7.1, 0.08, 2.9]} />
             </mesh>
-            <mesh position={[2.3, 1.45, -3.9]} castShadow material={crateMat}>
+            <mesh position={[4.8, 1.45, -3.9]} castShadow material={crateMat}>
               <cylinderGeometry args={[0.09, 0.11, 2.9, 6]} />
             </mesh>
-            <mesh position={[8.7, 1.45, -3.9]} castShadow material={crateMat}>
+            <mesh position={[11.2, 1.45, -3.9]} castShadow material={crateMat}>
               <cylinderGeometry args={[0.09, 0.11, 2.9, 6]} />
             </mesh>
 
@@ -693,21 +1060,48 @@ export const StoryWorldRuntime: React.FC = () => {
           {/* Associates standing near the courtyard entrance in Scene 05 */}
           {showEntranceAssociates && assoc1.modelUrl && (
             <StoryYardNpc
+              characterId="char_assoc_1"
               modelUrl={assoc1.modelUrl}
               scale={assoc1.scale}
               position={[-2, 0.04, -2]}
               yaw={-0.35}
+              speakingDialogueId="dlg_s05_associates"
             />
           )}
           {showEntranceAssociates && assoc2.modelUrl && (
             <StoryYardNpc
+              characterId="char_assoc_2"
               modelUrl={assoc2.modelUrl}
               scale={assoc2.scale}
               position={[0.2, 0.04, -2.5]}
               yaw={-0.6}
+              speakingDialogueId="dlg_s05_associates"
             />
           )}
         </group>
+      )}
+
+      {/* Live interactive courtyard confrontation cast (Scene 06/07) */}
+      {showCourtyardCast && vikram.modelUrl && (
+        <CourtyardInteractiveActor
+          characterId="char_vikram"
+          modelUrl={vikram.modelUrl}
+          scale={vikram.scale}
+        />
+      )}
+      {showCourtyardCast && sana.modelUrl && (
+        <CourtyardInteractiveActor
+          characterId="char_sana"
+          modelUrl={sana.modelUrl}
+          scale={sana.scale}
+        />
+      )}
+      {showCourtyardCast && riyaEntered && riya.modelUrl && (
+        <CourtyardInteractiveActor
+          characterId="char_riya"
+          modelUrl={riya.modelUrl}
+          scale={riya.scale}
+        />
       )}
 
       {/* Sana waiting or following Saleem back to the vehicle in Scene 09 */}

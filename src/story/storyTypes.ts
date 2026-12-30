@@ -2,6 +2,11 @@ import { CharacterAnimationState } from '../character/characterTypes';
 
 export type StoryLocale = 'en' | 'hi';
 
+export type StoryInteractionMode =
+  | 'DIRECTED_CINEMATIC'
+  | 'INTERACTIVE_CONVERSATION'
+  | 'GAMEPLAY_DIALOGUE';
+
 export interface LocalizedText {
   en: string;
   hi?: string;
@@ -109,7 +114,7 @@ export type StoryEffect =
   | { type: 'complete_objective'; objectiveId: string }
   | { type: 'advance_scene'; sceneId: string; saveCheckpoint?: boolean }
   | { type: 'start_cinematic'; sequenceId: string }
-  | { type: 'start_dialogue'; treeId: string; nodeId?: string }
+  | { type: 'start_dialogue'; treeId: string; nodeId?: string; source?: 'world' | 'interactive' | 'hands_free' }
   | { type: 'start_combat'; encounterId: string }
   | { type: 'set_mood'; mood: 'normal' | 'suspense' | 'emotional' | 'combat' }
   | { type: 'award_xp'; rewardId: string; amount: number; title?: LocalizedText }
@@ -136,6 +141,9 @@ export interface DialogueLine {
 
 export interface DialogueNode {
   id: string;
+  interactionMode?: StoryInteractionMode;
+  arenaCenter?: [number, number, number];
+  arenaRadius?: number;
   lines: DialogueLine[];
   choices?: DialogueChoice[];
   nextNodeId?: string | null;

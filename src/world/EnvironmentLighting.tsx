@@ -1,9 +1,10 @@
-import React, { Component, Suspense, useMemo, useRef } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Environment, Sky } from '@react-three/drei';
 import * as THREE from 'three';
 import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
 import { useStoryStore } from '../story/storyStore';
+import { simulationLoop } from '../engine/simulationLoop';
 
 class HdriErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -26,6 +27,15 @@ export const EnvironmentLighting: React.FC = () => {
   const campaignMode = useStoryStore((s) => s.campaignMode);
   const currentSceneId = useStoryStore((s) => s.currentSceneId);
   const preset = QUALITY_PRESETS[graphicsQuality];
+  const [shadowsSubEnabled, setShadowsSubEnabled] = useState(() =>
+    simulationLoop.isSubsystemEnabled('shadows')
+  );
+
+  useEffect(() => {
+    return simulationLoop.subscribeSubsystemChange(() => {
+      setShadowsSubEnabled(simulationLoop.isSubsystemEnabled('shadows'));
+    });
+  }, []);
 
   // Day/night + weather + Chapter One scene-progression atmosphere presets
   const sunLightRef = useRef<THREE.DirectionalLight>(null);
@@ -232,7 +242,7 @@ export const EnvironmentLighting: React.FC = () => {
         position={[atmos.sunPos[0], Math.max(40, atmos.sunPos[1]), atmos.sunPos[2]]}
         intensity={atmos.sunIntensity}
         color={atmos.sunColor}
-        castShadow={preset.shadows && !lowMemoryMode}
+        castShadow={preset.shadows && !lowMemoryMode && shadowsSubEnabled}
         shadow-mapSize-width={preset.shadowMapSize}
         shadow-mapSize-height={preset.shadowMapSize}
         shadow-camera-near={12}

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { useProgressionStore } from '../missions/progressionStore';
 import { useGameStore } from '../state/gameStore';
+import { ensureSocialClipsLoaded } from '../character/socialAnimationPlayer';
+import { registerCompanionPassengerSync, useSanaCompanionStore } from '../companion/sanaCompanionStore';
 import { getStoryCharacter } from './characterRegistry';
 import { filterAvailableChoices, findNextChapterObjective } from './storyConditions';
 import { getStoryChapter } from './storyRegistry';
@@ -92,8 +94,9 @@ export interface ActiveStoryDialogue {
   treeId: string;
   nodeId: string;
   lineIndex: number;
-  source: 'world' | 'phone' | 'cinematic' | 'hands_free';
+  source: 'world' | 'phone' | 'cinematic' | 'hands_free' | 'interactive';
   sourceCallId?: string;
+  lineStartedAtMs?: number;
   history: Array<{
     speakerId: StoryCharacterId;
     text: LocalizedText;
@@ -307,6 +310,7 @@ export interface StoryStoreState extends PersistedStorySaveV2 {
   incomingCall: ActiveIncomingCall | null;
   activeDialogue: ActiveStoryDialogue | null;
   activeCinematic: ActiveCinematicState | null;
+  conversationOutOfRange: boolean;
   storyCombat: StoryCombatState;
   storyMood: 'normal' | 'suspense' | 'emotional' | 'combat';
   chapterSummaryOpen: boolean;
@@ -329,7 +333,11 @@ export interface StoryStoreState extends PersistedStorySaveV2 {
     voiceAssetId?: string;
     hasMoreLines: boolean;
     choices: DialogueChoice[];
-    source: 'world' | 'phone' | 'cinematic' | 'hands_free';
+    source: 'world' | 'phone' | 'cinematic' | 'hands_free' | 'interactive';
+    lineId?: string;
+    lineStartedAtMs?: number;
+    arenaCenter?: [number, number, number];
+    arenaRadius?: number;
   } | null;
 
   startNewStory: (chapterId?: string) => void;
@@ -363,9 +371,10 @@ export interface StoryStoreState extends PersistedStorySaveV2 {
   callbackContact: (contactId: string) => 'started_call' | 'sent_status';
   dismissPhoneNotification: () => void;
 
+  setConversationOutOfRange: (outOfRange: boolean) => void;
   startDialogue: (
     treeId: string,
-    source?: 'world' | 'phone' | 'cinematic' | 'hands_free',
+    source?: 'world' | 'phone' | 'cinematic' | 'hands_free' | 'interactive',
     sourceCallId?: string,
     nodeId?: string
   ) => boolean;
@@ -442,7 +451,9 @@ function makeCheckpointFromState(
   };
 }
 
-export const useStoryStore = create<StoryStoreState>((set, get) => ({
+export const useStoryStore = create<StoryStoreState>((set, get) => {
+  registerCompanionPassengerSync((vid) => set({ sanaPassengerVehicleId: vid }));
+  return {
   ...initialSave,
   campaignMode: 'none',
   phoneOpen: false,
@@ -450,6 +461,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
   incomingCall: null,
   activeDialogue: null,
   activeCinematic: null,
+  conversationOutOfRange: false,
   storyCombat: {
     status: 'idle',
     encounterId: null,
@@ -531,6 +543,10 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
       hasMoreLines,
       choices,
       source: active.source,
+      lineId: line.id,
+      lineStartedAtMs: active.lineStartedAtMs,
+      arenaCenter: node.arenaCenter,
+      arenaRadius: node.arenaRadius,
     };
   },
 
@@ -569,6 +585,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
       },
       checkpoint: null,
     });
+    useSanaCompanionStore.getState().resetCompanion();
     const initialEffects = startScene?.onEnterEffects ?? [];
     if (initialEffects.length > 0) {
       get().applyEffects(initialEffects);
@@ -620,24 +637,32 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
   },
 
   enterFreeRoam: (preserveSanaRide = false) => {
-    set((s) => ({
+    const prev = get();
+    const nextRide = preserveSanaRide ? prev.sanaPassengerVehicleId : null;
+    set({
       campaignMode: 'free_roam',
       incomingCall: null,
       activeDialogue: null,
       activeCinematic: null,
       phoneOpen: false,
       chapterSummaryOpen: false,
-      sanaPassengerVehicleId: preserveSanaRide ? s.sanaPassengerVehicleId : null,
-      kalyaniPlayerOpen: false,
+      sanaPassengerVehicleId: nextRide,
+      kalyaniPlayerOpen: preserveSanaRide ? prev.kalyaniPlayerOpen : false,
       storyMood: 'normal',
       storyCombat: { status: 'idle', encounterId: null, stageIndex: 0, retryCount: 0 },
-    }));
+    });
+    if (prev.completedChapters.includes('ch1_unknown_call') || prev.flags.sana_following) {
+      useSanaCompanionStore
+        .getState()
+        .unlockAfterChapterOne(nextRide ? 'riding_passenger' : 'following', nextRide);
+    }
     if (!preserveSanaRide) {
       useGameStore.getState().setMapDestination(null);
     }
   },
 
   resetStoryProgressConfirmed: () => {
+    useSanaCompanionStore.getState().resetCompanion();
     const s = get();
     set({
       ...DEFAULT_PERSISTED_STORY,
@@ -746,7 +771,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
           get().startCinematic(eff.sequenceId);
           break;
         case 'start_dialogue':
-          get().startDialogue(eff.treeId, 'world', undefined, eff.nodeId);
+          get().startDialogue(eff.treeId, eff.source ?? 'world', undefined, eff.nodeId);
           break;
         case 'start_combat':
           get().beginStoryCombat(eff.encounterId);
@@ -771,6 +796,14 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
             chapterSummaryOpen: true,
             storyMood: 'normal',
           });
+          if (eff.chapterId === 'ch1_unknown_call') {
+            useSanaCompanionStore
+              .getState()
+              .unlockAfterChapterOne(
+                s.sanaPassengerVehicleId ? 'riding_passenger' : 'following',
+                s.sanaPassengerVehicleId
+              );
+          }
           if (ch) {
             get().grantStoryRewardOnce(
               `chapter_complete_${ch.id}`,
@@ -1032,6 +1065,8 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
 
   dismissPhoneNotification: () => set({ phoneNotification: null }),
 
+  setConversationOutOfRange: (conversationOutOfRange) => set({ conversationOutOfRange }),
+
   startDialogue: (treeId, source = 'world', sourceCallId, nodeId) => {
     const s = get();
     const chapter = getStoryChapter(s.currentChapterId);
@@ -1041,14 +1076,19 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     const entryNode = tree.nodes[entryId];
     if (!entryNode || entryNode.lines.length === 0) return false;
 
+    void ensureSocialClipsLoaded();
+    const effectiveSource =
+      entryNode.interactionMode === 'INTERACTIVE_CONVERSATION' ? 'interactive' : source;
     const firstLine = entryNode.lines[0];
     set({
+      conversationOutOfRange: false,
       activeDialogue: {
         treeId,
         nodeId: entryId,
         lineIndex: 0,
-        source,
+        source: effectiveSource,
         sourceCallId,
+        lineStartedAtMs: Date.now(),
         history: [
           {
             speakerId: firstLine.speakerId,
@@ -1069,7 +1109,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     const tree = chapter.dialogues[active.treeId];
     const node = tree?.nodes[active.nodeId];
     if (!tree || !node) {
-      set({ activeDialogue: null });
+      set({ activeDialogue: null, conversationOutOfRange: false });
       return;
     }
 
@@ -1080,6 +1120,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
         activeDialogue: {
           ...active,
           lineIndex: nextIdx,
+          lineStartedAtMs: Date.now(),
           history: [
             ...active.history,
             {
@@ -1107,10 +1148,16 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
       const nextNode = tree.nodes[nextNodeId];
       const firstLine = nextNode.lines[0];
       set({
+        conversationOutOfRange: false,
         activeDialogue: {
           ...active,
           nodeId: nextNodeId,
           lineIndex: 0,
+          source:
+            nextNode.interactionMode === 'INTERACTIVE_CONVERSATION'
+              ? 'interactive'
+              : active.source,
+          lineStartedAtMs: Date.now(),
           history: firstLine
             ? [
                 ...active.history,
@@ -1128,7 +1175,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     }
 
     const callId = active.sourceCallId;
-    set({ activeDialogue: null });
+    set({ activeDialogue: null, conversationOutOfRange: false });
     if (exitEffects.length > 0) get().applyEffects(exitEffects);
     if (callId && chapter.calls[callId]?.onAnsweredEffects) {
       get().applyEffects(chapter.calls[callId].onAnsweredEffects!);
@@ -1207,7 +1254,9 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     const chapter = getStoryChapter(s.currentChapterId);
     const seq = chapter?.cinematics[sequenceId];
     if (!seq || seq.shots.length === 0) return false;
+    void ensureSocialClipsLoaded();
     set({
+      conversationOutOfRange: false,
       activeCinematic: {
         sequenceId,
         shotIndex: 0,
@@ -1426,4 +1475,5 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     });
     persistStory(get());
   },
-}));
+  };
+});

@@ -14,7 +14,7 @@ export const StoryCombatHUD: React.FC = () => {
 
   useEffect(() => {
     if (storyCombat.status !== 'active' || phase !== 'playing') return;
-    const id = window.setInterval(() => setTick((n) => n + 1), 80);
+    const id = window.setInterval(() => setTick((n) => n + 1), 70);
     return () => window.clearInterval(id);
   }, [storyCombat.status, phase]);
 
@@ -49,11 +49,42 @@ export const StoryCombatHUD: React.FC = () => {
 
   if (storyCombat.status !== 'active') return null;
 
+  const showCallout =
+    liveStoryCombatHud.callout.length > 0 &&
+    Date.now() <= liveStoryCombatHud.calloutExpiresAtMs;
+  const calloutColor =
+    liveStoryCombatHud.calloutTone === 'hit'
+      ? '#f97316'
+      : liveStoryCombatHud.calloutTone === 'good'
+        ? '#34d399'
+        : liveStoryCombatHud.calloutTone === 'warn'
+          ? '#f87171'
+          : '#cbd5e1';
+
   return (
     <div className="story-combat-hud">
-      <div style={{ textAlign: 'center', fontSize: '0.72rem', letterSpacing: '0.14em', textTransform: 'uppercase', color: '#e5b869', marginBottom: 6 }}>
-        {locale === 'hi' ? `मुकाबला ${storyCombat.stageIndex + 1} / 3` : `Bout ${storyCombat.stageIndex + 1} / 3`}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          fontSize: '0.72rem',
+          letterSpacing: '0.14em',
+          textTransform: 'uppercase',
+          color: '#e5b869',
+          marginBottom: 6,
+        }}
+      >
+        <span>
+          {locale === 'hi'
+            ? `मुकाबला ${storyCombat.stageIndex + 1} / 3`
+            : `Bout ${storyCombat.stageIndex + 1} / 3`}
+        </span>
+        <span style={{ color: liveStoryCombatHud.lockOn ? '#34d399' : '#94a3b8' }}>
+          {liveStoryCombatHud.lockOn ? 'Lock-On [L]' : 'Free Aim [L]'}
+        </span>
       </div>
+
       <div className="story-combat-bars">
         <div className="story-combat-fighter">
           <div className="story-combat-label">
@@ -94,8 +125,24 @@ export const StoryCombatHUD: React.FC = () => {
         </div>
       </div>
 
+      {showCallout && (
+        <div
+          style={{
+            textAlign: 'center',
+            fontSize: '0.82rem',
+            fontWeight: 700,
+            letterSpacing: '0.1em',
+            textTransform: 'uppercase',
+            color: calloutColor,
+            marginTop: 4,
+          }}
+        >
+          {liveStoryCombatHud.callout}
+        </div>
+      )}
+
       <div className="story-combat-controls">
-        WASD Move &middot; U Jab &middot; I Cross &middot; O Kick &middot; Hold B Guard &middot; P Parry &middot; K Dodge &middot; L Lock-on
+        WASD Move &middot; U Jab &middot; I Cross &middot; O Kick &middot; Hold B Block &middot; P Parry &middot; K/Space Dodge &middot; L Lock-on
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { audioManager } from '../audio/audioManager';
 import { inputManager } from '../input/inputManager';
 import { useGameStore } from '../state/gameStore';
 import { getStoryCharacter } from './characterRegistry';
+import { useSanaCompanionStore } from '../companion/sanaCompanionStore';
 import { useStoryStore } from './storyStore';
 import { resolveLocalizedText } from './storyTypes';
 
@@ -10,6 +11,10 @@ type PhoneTab = 'messages' | 'contacts' | 'recents';
 
 export const PhoneOverlay: React.FC = () => {
   const campaignMode = useStoryStore((s) => s.campaignMode);
+  const completedChapters = useStoryStore((s) => s.completedChapters);
+  const canUsePostCh1Phone =
+    campaignMode === 'story' ||
+    (campaignMode === 'free_roam' && completedChapters.includes('ch1_unknown_call'));
   const phoneOpen = useStoryStore((s) => s.phoneOpen);
   const setPhoneOpen = useStoryStore((s) => s.setPhoneOpen);
   const locale = useStoryStore((s) => s.locale);
@@ -64,7 +69,7 @@ export const PhoneOverlay: React.FC = () => {
 
   // Keyboard shortcuts: P toggles phone, Y answers incoming call, N declines
   useEffect(() => {
-    if (phase !== 'playing' || campaignMode !== 'story') return;
+    if (phase !== 'playing' || !canUsePostCh1Phone) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -99,7 +104,7 @@ export const PhoneOverlay: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     phase,
-    campaignMode,
+    canUsePostCh1Phone,
     incomingCall,
     activeDialogue,
     activeCinematic,
@@ -110,7 +115,7 @@ export const PhoneOverlay: React.FC = () => {
     setPhoneOpen,
   ]);
 
-  if (phase !== 'playing' || campaignMode !== 'story' || !chapter) return null;
+  if (phase !== 'playing' || !canUsePostCh1Phone || !chapter) return null;
 
   const totalUnread = getTotalUnreadCount();
   const incomingContact = incomingCall
@@ -298,6 +303,25 @@ export const PhoneOverlay: React.FC = () => {
                     className="story-mini-call-btn"
                     onClick={() => {
                       audioManager.playUiConfirm();
+                      if (
+                        campaignMode === 'free_roam' &&
+                        selectedContact.id === 'contact_sana' &&
+                        completedChapters.includes('ch1_unknown_call')
+                      ) {
+                        const comp = useSanaCompanionStore.getState();
+                        if (
+                          comp.state === 'inactive' ||
+                          comp.state === 'dismissed' ||
+                          comp.state === 'waiting'
+                        ) {
+                          comp.recallCompanion();
+                          setPhoneOpen(false);
+                          useGameStore
+                            .getState()
+                            .showInteractionToast('Sana', 'Sana is coming to meet you from Main Gate.');
+                          return;
+                        }
+                      }
                       callbackContact(selectedContact.id);
                     }}
                   >

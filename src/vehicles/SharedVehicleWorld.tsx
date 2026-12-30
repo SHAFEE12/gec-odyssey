@@ -389,9 +389,9 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
           pedalCrankRef={pedalCrankRef}
         />
       );
-      return allowGlb && assetEntry?.modelUrl ? (
+      return allowGlb && (assetEntry?.optimizedUrl ?? assetEntry?.modelUrl) ? (
         <BicycleGltfView
-          url={assetEntry.modelUrl}
+          url={(assetEntry!.optimizedUrl ?? assetEntry!.modelUrl)!}
           fallback={fallback}
           tiltGroupRef={tiltGroupRef}
           steerPivotRef={steerPivotRef}
@@ -401,7 +401,7 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
           isDriven={false}
           animateWheels
           showRider={false}
-          yOffset={assetEntry.transform.position[1]}
+          yOffset={assetEntry!.transform.position[1]}
         />
       ) : (
         fallback
@@ -424,9 +424,9 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
           reverseLightMatRef={reverseLightMatRef}
         />
       );
-      return allowGlb && assetEntry?.modelUrl ? (
+      return allowGlb && (assetEntry?.optimizedUrl ?? assetEntry?.modelUrl) ? (
         <CarGltfView
-          url={assetEntry.modelUrl}
+          url={(assetEntry!.optimizedUrl ?? assetEntry!.modelUrl)!}
           fallback={fallback}
           tiltGroupRef={tiltGroupRef}
           flWheelPivotRef={flWheelPivotRef}
@@ -438,8 +438,8 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
           isDriven={false}
           animateWheels
           isBraking={false}
-          scale={assetEntry.transform.scale?.[0] ?? 0.84}
-          yOffset={assetEntry.transform.position[1]}
+          scale={assetEntry!.transform.scale?.[0] ?? 0.84}
+          yOffset={assetEntry!.transform.position[1]}
         />
       ) : (
         fallback
@@ -457,9 +457,9 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
         brakeLightMatRef={brakeLightMatRef}
       />
     );
-    return allowGlb && assetEntry?.modelUrl ? (
+    return allowGlb && (assetEntry?.optimizedUrl ?? assetEntry?.modelUrl) ? (
       <MotorcycleGltfView
-        url={assetEntry.modelUrl}
+        url={(assetEntry!.optimizedUrl ?? assetEntry!.modelUrl)!}
         fallback={fallback}
         tiltGroupRef={tiltGroupRef}
         steerPivotRef={steerPivotRef}
@@ -468,8 +468,8 @@ const RemoteSharedVehicle: React.FC<{ spec: ParkedVehicleSpec }> = React.memo(({
         isDriven={false}
         animateWheels
         showRider={false}
-        scale={assetEntry.transform.scale?.[0] ?? 0.78}
-        yOffset={assetEntry.transform.position[1]}
+        scale={assetEntry!.transform.scale?.[0] ?? 0.78}
+        yOffset={assetEntry!.transform.position[1]}
       />
     ) : (
       fallback

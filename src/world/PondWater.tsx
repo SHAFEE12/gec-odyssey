@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
+import { simulationLoop } from '../engine/simulationLoop';
 import {
   POND_CENTER_X,
   POND_CENTER_Z,
@@ -331,7 +332,12 @@ export const PondWater: React.FC = () => {
   const prevPlayerXZ = useRef({ x: livePlayerTransform.x, z: livePlayerTransform.z });
   const rippleStrengthRef = useRef(0);
 
+  const waterMeshRef = useRef<THREE.Mesh>(null);
+
   useFrame((_, delta) => {
+    const waterEnabled = simulationLoop.isSubsystemEnabled('water');
+    if (waterMeshRef.current) waterMeshRef.current.visible = waterEnabled;
+    if (!waterEnabled) return;
     const dt = Math.min(delta, 0.05);
     if (mode !== 'static') {
       uniforms.uTime.value += dt;
@@ -435,7 +441,7 @@ export const PondWater: React.FC = () => {
   });
 
   return (
-    <mesh geometry={surfaceGeo} position={[0, POND_WATER_Y, 0]} renderOrder={2}>
+    <mesh ref={waterMeshRef} geometry={surfaceGeo} position={[0, POND_WATER_Y, 0]} renderOrder={2}>
       <shaderMaterial
         vertexShader={WATER_VERTEX_SHADER}
         fragmentShader={WATER_FRAGMENT_SHADER}
