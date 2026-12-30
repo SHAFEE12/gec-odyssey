@@ -17,6 +17,7 @@ import {
 import { inputManager } from '../input/inputManager';
 import { audioManager } from '../audio/audioManager';
 import { assetManager } from '../assets/assetManager';
+import { extendMeshoptLoader, resolveOptimizedAvatarUrl } from '../assets/gltfLoaderConfig';
 import { CAMPUS_ASSET_REGISTRY } from '../assets/campusAssetRegistry';
 import { campusMaterials } from '../assets/campusMaterials';
 import { PARKED_VEHICLES, VEHICLE_CONFIGS } from '../vehicles/vehicleRegistry';
@@ -45,7 +46,8 @@ const CombatTrainingLabLazy = React.lazy(() =>
   import('../dev/CombatTrainingLab').then(m => ({ default: m.CombatTrainingLab })));
 
 const FpsSampler: React.FC = () => {
-  const { gl } = useThree();
+  const { gl, scene, camera } = useThree();
+  const phase = useGameStore((s) => s.phase);
   const setFps = useGameStore((s) => s.setFps);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
   const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
@@ -60,6 +62,9 @@ const FpsSampler: React.FC = () => {
 
   useFrame((_, delta) => {
     simulationLoop.advanceFrame(delta);
+    if (phase === 'playing') {
+      vehicleTemplateCache.stepGpuPreparation(gl, scene, camera, delta);
+    }
     perfMonitor.recordFrame(
       delta,
       { calls: gl.info.render.calls, triangles: gl.info.render.triangles },
@@ -93,7 +98,7 @@ const FpsSampler: React.FC = () => {
 };
 
 const SceneLifecycleSignal: React.FC = () => {
-  const { gl } = useThree();
+  const { gl, scene, camera } = useThree();
   const phase = useGameStore((s) => s.phase);
   const setLoadingStage = useGameStore((s) => s.setLoadingStage);
   const setLoadingError = useGameStore((s) => s.setLoadingError);
@@ -132,8 +137,43 @@ const SceneLifecycleSignal: React.FC = () => {
         campusMaterials.getMetalMaterial();
         campusMaterials.getGlassMaterial();
 
-        // Mounted Suspense boundaries load assets on demand. A global compile here
-        // uploads every visible GLB, texture and shader in one peak-memory burst.
+        // Schedule concurrency-bounded predictive background preloading & frame-budgeted
+        // GPU preparation of all 6 vehicle models + core NPC avatars so first-encounter
+        // stalls are eliminated without blocking startup or causing a peak-memory burst.
+        const vehicleTargets: Array<{ id: string; kind: 'motorcycle' | 'bicycle' | 'car' }> = [
+          { id: 'vehicle.motorcycle.gec_rider', kind: 'motorcycle' },
+          { id: 'vehicle.motorcycle.sports_bike', kind: 'motorcycle' },
+          { id: 'vehicle.bicycle.gec_cycle', kind: 'bicycle' },
+          { id: 'vehicle.car.jeep_wrangler', kind: 'car' },
+          { id: 'vehicle.car.camaro_z28', kind: 'car' },
+          { id: 'vehicle.car.gec_hatch', kind: 'car' },
+        ];
+        vehicleTargets.forEach((vt, idx) => {
+          const entry = CAMPUS_ASSET_REGISTRY[vt.id];
+          const url = entry?.optimizedUrl ?? entry?.modelUrl;
+          if (url) {
+            vehicleTemplateCache.schedulePreparation(
+              url,
+              vt.kind,
+              20 - idx,
+              (u) => useGLTF.preload(u, false, false, extendMeshoptLoader)
+            );
+          }
+        });
+
+        const upcomingAvatarUrls = [
+          resolveOptimizedAvatarUrl(CAMPUS_ASSET_REGISTRY['character.player.default']?.modelUrl ?? ''),
+          ...NPC_AVATAR_URLS.slice(0, 4).map(resolveOptimizedAvatarUrl),
+        ].filter((u): u is string => Boolean(u));
+
+        assetManager.preloadUpcomingAssets(
+          upcomingAvatarUrls,
+          (url) => {
+            useGLTF.preload(url, false, false, extendMeshoptLoader);
+          },
+          5
+        );
+
         setLoadingStage('shader_prep', 94, 'Finalizing lighting');
         const shaderCompileMs = 0;
         const totalToPlayableMs = Number((performance.now() - tStart).toFixed(1));
@@ -157,6 +197,12 @@ const SceneLifecycleSignal: React.FC = () => {
   useFrame(() => {
     if (phase === 'loading' && shaderState.current === 'compiled') {
       shaderState.current = 'done';
+      const glWithAsync = gl as THREE.WebGLRenderer & {
+        compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<void>;
+      };
+      if (typeof glWithAsync.compileAsync === 'function') {
+        void glWithAsync.compileAsync(scene, camera).catch(() => {});
+      }
       finishLoading();
     }
   });

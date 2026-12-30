@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { simulationLoop } from '../engine/simulationLoop';
+import { assetManager } from './assetManager';
+import { clearDecodedGltfScenes, getDecodedGltfScene } from './gltfLoaderConfig';
 import {
   buildBicycleWheelRig,
   buildCarWheelRig,
@@ -71,6 +73,28 @@ const RIG_PIVOT_TAGS = {
 const _bakeMat = new THREE.Matrix4();
 const _invContainerMat = new THREE.Matrix4();
 
+function getImmutableMaterialKey(mat: THREE.Material): string {
+  const std = mat as THREE.MeshStandardMaterial;
+  if (!std.isMeshStandardMaterial) return mat.uuid;
+  return [
+    std.color?.getHexString() ?? '',
+    std.roughness,
+    std.metalness,
+    std.opacity,
+    std.transparent ? 1 : 0,
+    std.alphaTest,
+    std.emissive?.getHexString() ?? '',
+    std.emissiveIntensity,
+    std.side,
+    std.map?.uuid ?? '',
+    std.normalMap?.uuid ?? '',
+    std.roughnessMap?.uuid ?? '',
+    std.metalnessMap?.uuid ?? '',
+    std.aoMap?.uuid ?? '',
+    std.emissiveMap?.uuid ?? '',
+  ].join('|');
+}
+
 /**
  * Merges static same-material sibling/descendant meshes within a container
  * without touching articulated dynamic pivot subtrees or emissive brake-light meshes.
@@ -107,7 +131,7 @@ function mergeStaticMeshesInContainer(
         if (!excludeMeshFn(m) && m.geometry.attributes.position) {
           const mat = m.material as THREE.Material;
           // Separate shadow flags into bucket key so shadow receivers/casters remain consistent
-          const key = `${mat.uuid}|${m.castShadow ? 1 : 0}|${m.receiveShadow ? 1 : 0}`;
+          const key = `${getImmutableMaterialKey(mat)}|${m.castShadow ? 1 : 0}|${m.receiveShadow ? 1 : 0}`;
           let bucket = buckets.get(key);
           if (!bucket) {
             bucket = {
@@ -183,8 +207,60 @@ function mergeStaticMeshesInContainer(
   return { before: totalBefore, after: Math.max(1, totalBefore - saved) };
 }
 
+function collectUniqueTextures(root: THREE.Object3D): THREE.Texture[] {
+  const seen = new Set<THREE.Texture>();
+  const list: THREE.Texture[] = [];
+  const texFields = [
+    'map',
+    'normalMap',
+    'roughnessMap',
+    'metalnessMap',
+    'aoMap',
+    'emissiveMap',
+    'clearcoatMap',
+    'clearcoatRoughnessMap',
+    'clearcoatNormalMap',
+    'specularColorMap',
+    'specularIntensityMap',
+    'transmissionMap',
+    'alphaMap',
+  ] as const;
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.material) return;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      const rec = mat as unknown as Record<string, unknown>;
+      for (const field of texFields) {
+        const tex = rec[field] as THREE.Texture | undefined;
+        if (tex && tex.isTexture && !seen.has(tex)) {
+          seen.add(tex);
+          list.push(tex);
+        }
+      }
+    }
+  });
+  return list;
+}
+
+interface VehiclePrepTask {
+  key: string;
+  url: string;
+  kind: VehicleTemplateKind;
+  priority: number;
+  deferredFrames: number;
+  textures: THREE.Texture[];
+  texCursor: number;
+  texturesCollected: boolean;
+  compiled: boolean;
+  compiling: boolean;
+}
+
 class VehicleTemplateCacheManager {
   private templates = new Map<string, VehicleTemplateEntry>();
+  private prepQueue = new Map<string, VehiclePrepTask>();
+  private uploadedTextures = new WeakSet<THREE.Texture>();
+  private generation = 0;
   private activeClones = 0;
   private totalDrawCallsSaved = 0;
 
@@ -370,8 +446,146 @@ class VehicleTemplateCacheManager {
     };
 
     this.templates.set(key, entry);
+    if (!assetManager.isAssetGpuReady(url)) {
+      assetManager.markAssetState(url, 'cpu_ready');
+    }
     this.syncStats();
     return entry;
+  }
+
+  /**
+   * Queues predictive vehicle download/decode + frame-budgeted GPU preparation
+   * (template build -> bounded texture upload -> async shader compile).
+   */
+  public schedulePreparation(
+    url: string,
+    kind: VehicleTemplateKind,
+    priority: number,
+    preloadFn?: (u: string) => void | Promise<unknown>
+  ): void {
+    if (!url || assetManager.isAssetGpuReady(url)) return;
+    const key = `${kind}:${url}`;
+    const existing = this.prepQueue.get(key);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+
+    this.prepQueue.set(key, {
+      key,
+      url,
+      kind,
+      priority,
+      deferredFrames: 0,
+      textures: [],
+      texCursor: 0,
+      texturesCollected: false,
+      compiled: false,
+      compiling: false,
+    });
+
+    if (!getDecodedGltfScene(url) && preloadFn) {
+      assetManager.enqueueBackgroundLoad(url, priority, () => preloadFn(url));
+    }
+  }
+
+  /**
+   * Advances at most ONE bounded CPU or GPU preparation micro-step per frame
+   * so vehicle encounters warm up smoothly without main-thread frame spikes.
+   */
+  public stepGpuPreparation(
+    gl: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    frameDtSec: number
+  ): void {
+    if (this.prepQueue.size === 0) return;
+
+    // Pick highest-priority task that has a decoded GLB scene ready (or template already built)
+    let best: VehiclePrepTask | null = null;
+    for (const task of this.prepQueue.values()) {
+      if (task.compiling || task.compiled) continue;
+      const hasReadyData = this.templates.has(task.key) || Boolean(getDecodedGltfScene(task.url));
+      if (!hasReadyData) continue;
+      if (!best || task.priority > best.priority) best = task;
+    }
+    if (!best) return;
+
+    // Respect frame budget on fast devices while preventing starvation on slower (30-45 FPS) hardware
+    if (frameDtSec > 0.018 && best.priority < 85) {
+      best.deferredFrames += 1;
+      if (best.deferredFrames < 6) return;
+    }
+    best.deferredFrames = 0;
+
+    let entry = this.templates.get(best.key);
+    if (!entry) {
+      const sourceScene = getDecodedGltfScene(best.url);
+      if (!sourceScene) return;
+      const t0 = performance.now();
+      entry = this.getOrBuildTemplate(best.url, best.kind, sourceScene);
+      assetManager.markAssetState(best.url, 'cpu_ready', performance.now() - t0);
+      best.textures = collectUniqueTextures(entry.root);
+      best.texturesCollected = true;
+      assetManager.markAssetState(best.url, 'gpu_scheduled');
+      return; // 1 CPU rig + merge build max per frame
+    }
+
+    if (!best.texturesCollected) {
+      best.textures = collectUniqueTextures(entry.root);
+      best.texturesCollected = true;
+      assetManager.markAssetState(best.url, 'gpu_scheduled');
+    }
+
+    // Upload at most 4 textures per frame via WebGLRenderer.initTexture
+    if (best.texCursor < best.textures.length) {
+      const initTex = (gl as THREE.WebGLRenderer & { initTexture?: (t: THREE.Texture) => void }).initTexture;
+      let uploadedThisFrame = 0;
+      while (best.texCursor < best.textures.length && uploadedThisFrame < 4) {
+        const tex = best.textures[best.texCursor++];
+        if (!this.uploadedTextures.has(tex)) {
+          this.uploadedTextures.add(tex);
+          initTex?.call(gl, tex);
+          uploadedThisFrame++;
+        }
+      }
+      if (best.texCursor < best.textures.length || uploadedThisFrame > 0) {
+        return;
+      }
+    }
+
+    // Compile all material shaders for this vehicle against the live scene lighting & fog
+    best.compiling = true;
+    const tCompile0 = performance.now();
+    const glAsync = gl as THREE.WebGLRenderer & {
+      compileAsync?: (o: THREE.Object3D, c: THREE.Camera, t?: THREE.Scene | null) => Promise<THREE.Object3D>;
+    };
+    const taskRef = best;
+    const activeGen = this.generation;
+    const finishCompile = () => {
+      if (activeGen !== this.generation) return;
+      taskRef.compiled = true;
+      taskRef.compiling = false;
+      assetManager.markAssetState(taskRef.url, 'gpu_ready', performance.now() - tCompile0);
+      this.prepQueue.delete(taskRef.key);
+    };
+
+    if (typeof glAsync.compileAsync === 'function') {
+      void glAsync
+        .compileAsync(entry.root, camera, scene)
+        .then(finishCompile)
+        .catch(() => {
+          taskRef.compiling = false;
+          this.prepQueue.delete(taskRef.key);
+        });
+    } else {
+      try {
+        gl.compile(entry.root, camera, scene);
+      } catch {
+        // Ignore compilation error during background warm-up
+      }
+      finishCompile();
+    }
   }
 
   /**
@@ -386,6 +600,8 @@ class VehicleTemplateCacheManager {
     const entry = this.getOrBuildTemplate(url, kind, sourceScene);
     entry.refCount += 1;
     this.activeClones += 1;
+    assetManager.retainExternalAsset(url);
+    assetManager.markAssetState(url, 'active');
     this.syncStats();
 
     const clonedRoot = entry.root.clone(true);
@@ -449,6 +665,10 @@ class VehicleTemplateCacheManager {
     const entry = this.templates.get(instance.templateKey);
     if (entry) {
       entry.refCount = Math.max(0, entry.refCount - 1);
+      const remaining = assetManager.releaseExternalAsset(entry.url);
+      if (remaining === 0) {
+        assetManager.markAssetState(entry.url, 'cached');
+      }
     }
     this.activeClones = Math.max(0, this.activeClones - 1);
     this.syncStats();
@@ -484,10 +704,14 @@ class VehicleTemplateCacheManager {
   }
 
   public resetAll(): void {
+    this.generation += 1;
     for (const entry of this.templates.values()) {
       this.disposeTemplate(entry);
     }
     this.templates.clear();
+    this.prepQueue.clear();
+    this.uploadedTextures = new WeakSet<THREE.Texture>();
+    clearDecodedGltfScenes();
     this.activeClones = 0;
     this.totalDrawCallsSaved = 0;
     this.syncStats();

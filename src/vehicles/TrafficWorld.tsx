@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import {
@@ -9,6 +10,8 @@ import {
   useGameStore,
 } from '../state/gameStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
+import { extendMeshoptLoader } from '../assets/gltfLoaderConfig';
+import { vehicleTemplateCache } from '../assets/vehicleTemplateCache';
 import { liveRaceRuntime } from '../racing/raceStore';
 import { audioManager } from '../audio/audioManager';
 import { BicycleMesh } from './BicycleMesh';
@@ -437,6 +440,23 @@ export const TrafficWorld: React.FC = () => {
         closingSpeedMs,
       });
       agentTiersRef.current[i] = tier;
+
+      // Predictive GPU preparation before approaching traffic enters NEAR visibility
+      if (useHighDetailVehicleGlb && tier !== 'NEAR') {
+        const refSpeedMs = liveVehicleTransform.active ? Math.abs(liveVehicleTransform.speedMs) : 0;
+        const prepRadius = 95 + Math.min(65, (refSpeedMs + Math.abs(a.speedMs)) * 3.5);
+        if (dist <= prepRadius) {
+          const assetEntry = getCampusAsset(a.assetId);
+          const glbUrl = assetEntry?.optimizedUrl ?? assetEntry?.modelUrl;
+          if (glbUrl) {
+            const ttv = dist / Math.max(1.5, Math.max(0, closingSpeedMs) + 3.0);
+            const priority = Math.min(98, Math.round(40 + 60 / Math.max(0.5, ttv)));
+            vehicleTemplateCache.schedulePreparation(glbUrl, a.kind, priority, (u) => {
+              useGLTF.preload(u, false, false, extendMeshoptLoader);
+            });
+          }
+        }
+      }
 
       if (tier === 'NEAR') nearCount++;
       else if (tier === 'MEDIUM') medCount++;

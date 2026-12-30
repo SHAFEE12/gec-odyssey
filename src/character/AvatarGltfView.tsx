@@ -16,6 +16,8 @@ import {
   FacialDriverInput,
 } from './facialAnimationDriver';
 import { audioManager } from '../audio/audioManager';
+import { assetManager } from '../assets/assetManager';
+import { extendMeshoptLoader, resolveOptimizedAvatarUrl } from '../assets/gltfLoaderConfig';
 import { simulationLoop } from '../engine/simulationLoop';
 import { performanceBudget } from '../engine/performanceBudget';
 import { attachSeatedClothSupport, SeatedClothController } from './seatedClothSupport';
@@ -63,7 +65,8 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
   facialStateRef,
   seatedBenchTopY = null,
 }) => {
-  const gltf = useGLTF(url);
+  const resolvedUrl = resolveOptimizedAvatarUrl(url);
+  const gltf = useGLTF(resolvedUrl, false, false, extendMeshoptLoader);
   const cloned = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
   const restRig = useMemo(() => buildAvatarBoneRig(cloned), [cloned]);
   const rigRef = useRef<AvatarBoneRig | null>(null);
@@ -73,9 +76,11 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
   const facialActiveRef = useRef(true);
   const scratchRef = useRef(createPoseScratch());
   const lodElapsed = useRef(0);
+  const hasWorldPosRef = useRef(false);
   const worldPosition = useRef(new THREE.Vector3());
 
   useEffect(() => {
+    assetManager.retainExternalAsset(resolvedUrl);
     simulationLoop.counters.animationMixers += 1;
     simulationLoop.counters.assetCache.avatarClonesActive += 1;
     cloned.traverse((obj) => {
@@ -122,8 +127,9 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
         if (mesh.isSkinnedMesh) skeletons.add(mesh.skeleton);
       });
       skeletons.forEach(skeleton => skeleton.dispose());
+      assetManager.releaseExternalAsset(resolvedUrl);
     };
-  }, [cloned, poseRef, restRig]);
+  }, [cloned, poseRef, restRig, resolvedUrl]);
 
   useFrame(({ camera }, dt) => {
     const rig = rigRef.current;
@@ -131,9 +137,18 @@ const AvatarGltfInner: React.FC<Omit<AvatarGltfViewProps, 'fallback'>> = ({
     clothSupportRef.current?.setSeatTopY(seatedBenchTopY);
     if (animationLod) {
       lodElapsed.current += dt;
-      const distance = camera.position.distanceTo(cloned.getWorldPosition(worldPosition.current));
+      // Read cached world translation from matrixWorld after initial mount to avoid
+      // per-frame ancestor matrix traversals, using squared distance (no Math.sqrt).
+      if (!hasWorldPosRef.current) {
+        cloned.getWorldPosition(worldPosition.current);
+        hasWorldPosRef.current = true;
+      } else {
+        const e = cloned.matrixWorld.elements;
+        worldPosition.current.set(e[12], e[13], e[14]);
+      }
+      const distSq = camera.position.distanceToSquared(worldPosition.current);
       const budgetScale = performanceBudget.state.animationIntervalScale;
-      const interval = (distance > 40 ? 0.1 : distance > 20 ? 1 / 30 : 0) * budgetScale;
+      const interval = (distSq > 1600 ? 0.1 : distSq > 400 ? 1 / 30 : 0) * budgetScale;
       if (lodElapsed.current < interval) return;
       lodElapsed.current = 0;
     }

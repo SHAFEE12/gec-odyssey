@@ -1,4 +1,5 @@
 import { simulationLoop, SimulationCounters } from './simulationLoop';
+import { assetManager, VehiclePrepMetrics } from '../assets/assetManager';
 
 export interface InitTimings {
   engineInitMs: number;
@@ -25,6 +26,7 @@ export interface PerfSnapshot {
   budgetTier: string;
   initTimings: InitTimings;
   simulation: SimulationCounters;
+  vehiclePrep: VehiclePrepMetrics;
 }
 
 const MAX_SAMPLES = 240;
@@ -83,6 +85,17 @@ class PerfMonitor {
     budgetTier: 'nominal',
     initTimings: { ...this.initTimings },
     simulation: simulationLoop.counters,
+    vehiclePrep: {
+      coldEncounters: 0,
+      warmEncounters: 0,
+      maxColdStallMs: 0,
+      maxWarmStallMs: 0,
+      cacheHits: 0,
+      cacheMisses: 0,
+      gpuReadyCount: 0,
+      scheduledCount: 0,
+      lastPreparedUrl: null,
+    },
   };
 
   public recordInitTimings(partial: Partial<InitTimings>): void {
@@ -167,6 +180,7 @@ class PerfMonitor {
           pools: { ...simulationLoop.counters.pools },
           assetCache: { ...simulationLoop.counters.assetCache },
         },
+        vehiclePrep: assetManager.getVehiclePrepMetrics(),
       };
 
       (window as unknown as { __GEC_PERF__?: PerfSnapshot }).__GEC_PERF__ = this.latest;

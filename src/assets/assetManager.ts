@@ -7,12 +7,62 @@ export interface PbrTextureSet {
   roughnessMap: THREE.Texture | null;
 }
 
+export type AssetReadinessState =
+  | 'requested'
+  | 'downloaded'
+  | 'decoded'
+  | 'cpu_ready'
+  | 'gpu_scheduled'
+  | 'gpu_ready'
+  | 'active'
+  | 'cached';
+
+export interface AssetLifecycleRecord {
+  id: string;
+  state: AssetReadinessState;
+  downloadDecodeMs: number;
+  cpuBuildMs: number;
+  gpuPrepMs: number;
+  cacheHits: number;
+  cacheMisses: number;
+  lastUpdatedMs: number;
+}
+
+export interface VehiclePrepMetrics {
+  coldEncounters: number;
+  warmEncounters: number;
+  maxColdStallMs: number;
+  maxWarmStallMs: number;
+  cacheHits: number;
+  cacheMisses: number;
+  gpuReadyCount: number;
+  scheduledCount: number;
+  lastPreparedUrl: string | null;
+}
+
 class AssetManager {
   private textures = new Map<string, THREE.CanvasTexture>();
   private basePbrTextures = new Map<string, THREE.Texture>();
   private pbrTextures = new Map<string, THREE.Texture>();
   private pbrSets = new Map<string, PbrTextureSet>();
   private externalRefCounts = new Map<string, number>();
+  private assetStates = new Map<string, AssetLifecycleRecord>();
+  private vehicleMetrics: VehiclePrepMetrics = {
+    coldEncounters: 0,
+    warmEncounters: 0,
+    maxColdStallMs: 0,
+    maxWarmStallMs: 0,
+    cacheHits: 0,
+    cacheMisses: 0,
+    gpuReadyCount: 0,
+    scheduledCount: 0,
+    lastPreparedUrl: null,
+  };
+  private inflightLoads = new Map<string, Promise<unknown>>();
+  private preloadedUrls = new Set<string>();
+  private bgQueue: Array<{ key: string; priority: number; task: () => Promise<unknown> | unknown }> = [];
+  private activeBgLoads = 0;
+  private readonly maxConcurrentBgLoads = 3;
   private maxAnisotropy = 8;
   private textureLoader =
     typeof THREE.TextureLoader === 'function' ? new THREE.TextureLoader() : null;
@@ -40,6 +90,172 @@ class AssetManager {
 
   public getExternalRefCount(id: string): number {
     return this.externalRefCounts.get(id) ?? 0;
+  }
+
+  public markAssetState(
+    id: string,
+    state: AssetReadinessState,
+    timingMs?: number
+  ): AssetLifecycleRecord {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let rec = this.assetStates.get(id);
+    if (!rec) {
+      rec = {
+        id,
+        state,
+        downloadDecodeMs: 0,
+        cpuBuildMs: 0,
+        gpuPrepMs: 0,
+        cacheHits: 0,
+        cacheMisses: 0,
+        lastUpdatedMs: now,
+      };
+      this.assetStates.set(id, rec);
+    }
+    rec.state = state;
+    rec.lastUpdatedMs = now;
+    if (typeof timingMs === 'number' && Number.isFinite(timingMs)) {
+      if (state === 'decoded' || state === 'downloaded') rec.downloadDecodeMs = Number(timingMs.toFixed(2));
+      else if (state === 'cpu_ready') rec.cpuBuildMs = Number(timingMs.toFixed(2));
+      else if (state === 'gpu_ready') rec.gpuPrepMs = Number(timingMs.toFixed(2));
+    }
+    if (state === 'gpu_ready') {
+      this.vehicleMetrics.lastPreparedUrl = id;
+    }
+    this.recountVehicleStates();
+    return rec;
+  }
+
+  public getAssetState(id: string): AssetReadinessState | null {
+    return this.assetStates.get(id)?.state ?? null;
+  }
+
+  public isAssetGpuReady(id: string): boolean {
+    const s = this.assetStates.get(id)?.state;
+    return s === 'gpu_ready' || s === 'active' || s === 'cached';
+  }
+
+  public recordCacheAccess(id: string, hit: boolean): void {
+    const rec = this.markAssetState(id, this.assetStates.get(id)?.state ?? 'requested');
+    if (hit) {
+      rec.cacheHits += 1;
+      this.vehicleMetrics.cacheHits += 1;
+    } else {
+      rec.cacheMisses += 1;
+      this.vehicleMetrics.cacheMisses += 1;
+    }
+  }
+
+  public recordVehicleEncounter(id: string, wasGpuReady: boolean, stallMs: number): void {
+    const ms = Number(Math.max(0, stallMs).toFixed(2));
+    if (wasGpuReady) {
+      this.vehicleMetrics.warmEncounters += 1;
+      this.vehicleMetrics.maxWarmStallMs = Math.max(this.vehicleMetrics.maxWarmStallMs, ms);
+      this.recordCacheAccess(id, true);
+    } else {
+      this.vehicleMetrics.coldEncounters += 1;
+      this.vehicleMetrics.maxColdStallMs = Math.max(this.vehicleMetrics.maxColdStallMs, ms);
+      this.recordCacheAccess(id, false);
+    }
+  }
+
+  public getVehiclePrepMetrics(): VehiclePrepMetrics {
+    this.recountVehicleStates();
+    return { ...this.vehicleMetrics };
+  }
+
+  private recountVehicleStates(): void {
+    let ready = 0;
+    let scheduled = 0;
+    for (const rec of this.assetStates.values()) {
+      if (rec.state === 'gpu_ready' || rec.state === 'active' || rec.state === 'cached') {
+        ready++;
+      } else if (rec.state !== 'requested') {
+        scheduled++;
+      }
+    }
+    this.vehicleMetrics.gpuReadyCount = ready;
+    this.vehicleMetrics.scheduledCount = scheduled;
+  }
+
+  /** Deduplicates concurrent identical async asset requests. */
+  public deduplicateLoad<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    const existing = this.inflightLoads.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const promise = loader().finally(() => {
+      this.inflightLoads.delete(key);
+    });
+    this.inflightLoads.set(key, promise);
+    return promise;
+  }
+
+  /** Schedules prioritized background asset loading with bounded concurrency. */
+  public enqueueBackgroundLoad(
+    key: string,
+    priority: number,
+    task: () => Promise<unknown> | unknown
+  ): void {
+    if (this.preloadedUrls.has(key) || this.inflightLoads.has(key)) return;
+    if (this.bgQueue.some((item) => item.key === key)) return;
+    this.bgQueue.push({ key, priority, task });
+    this.bgQueue.sort((a, b) => b.priority - a.priority);
+    this.drainBackgroundQueue();
+  }
+
+  public markPreloaded(key: string): void {
+    this.preloadedUrls.add(key);
+  }
+
+  public isPreloaded(key: string): boolean {
+    return this.preloadedUrls.has(key);
+  }
+
+  /** Predictive preloading for upcoming gameplay areas/encounters. */
+  public preloadUpcomingAssets(
+    urls: readonly string[],
+    preloadFn: (url: string) => void | Promise<unknown>,
+    priority = 5
+  ): void {
+    for (const url of urls) {
+      if (!url || this.preloadedUrls.has(url)) continue;
+      this.enqueueBackgroundLoad(url, priority, () => preloadFn(url));
+    }
+  }
+
+  /** Disposes unreferenced external assets when refCount === 0. */
+  public disposeUnusedExternalAssets(
+    trackedIds: readonly string[],
+    evictFn: (id: string) => void
+  ): number {
+    let disposed = 0;
+    for (const id of trackedIds) {
+      if ((this.externalRefCounts.get(id) ?? 0) === 0) {
+        evictFn(id);
+        this.preloadedUrls.delete(id);
+        disposed++;
+      }
+    }
+    return disposed;
+  }
+
+  private drainBackgroundQueue(): void {
+    while (this.activeBgLoads < this.maxConcurrentBgLoads && this.bgQueue.length > 0) {
+      const next = this.bgQueue.shift()!;
+      if (this.preloadedUrls.has(next.key)) continue;
+      this.activeBgLoads++;
+      Promise.resolve()
+        .then(() => this.deduplicateLoad(next.key, async () => next.task()))
+        .then(() => {
+          this.preloadedUrls.add(next.key);
+        })
+        .catch(() => {
+          // Non-fatal background preload failure; on-demand Suspense load will retry
+        })
+        .finally(() => {
+          this.activeBgLoads = Math.max(0, this.activeBgLoads - 1);
+          this.drainBackgroundQueue();
+        });
+    }
   }
 
   public getCacheCounts(): { canvasTextures: number; basePbrTextures: number; clonedPbrVariants: number } {
@@ -369,6 +585,11 @@ class AssetManager {
     this.basePbrTextures.clear();
     this.pbrSets.clear();
     this.externalRefCounts.clear();
+    this.assetStates.clear();
+    this.inflightLoads.clear();
+    this.preloadedUrls.clear();
+    this.bgQueue.length = 0;
+    this.activeBgLoads = 0;
     this.syncTelemetry();
   }
 

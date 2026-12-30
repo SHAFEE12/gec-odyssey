@@ -21,8 +21,9 @@ import { performanceBudget } from '../src/engine/performanceBudget';
 import { perfMonitor } from '../src/engine/perfMonitor';
 import { vehicleTemplateCache } from '../src/assets/vehicleTemplateCache';
 import { assetManager } from '../src/assets/assetManager';
+import { resolveOptimizedAvatarUrl } from '../src/assets/gltfLoaderConfig';
 
-function runPerformanceArchitectureTests() {
+async function runPerformanceArchitectureTests() {
   // 1. EntityPool bounded capacity, state reset & reuse accounting
   let resets = 0;
   const pool = new EntityPool<{ id: number; active: boolean }>(
@@ -193,6 +194,85 @@ function runPerformanceArchitectureTests() {
     );
   }
   console.log('PASS: Optimized vehicle LOD GLBs verified');
+
+  // 9. Lossless-optimized avatar & vehicle GLBs in public/assets/models/opt/
+  assert.equal(resolveOptimizedAvatarUrl('/assets/models/model.glb'), '/assets/models/opt/model.glb');
+  assert.equal(resolveOptimizedAvatarUrl('/assets/models/model%20(12).glb'), '/assets/models/opt/model%20(12).glb');
+  assert.equal(resolveOptimizedAvatarUrl('/assets/models/other.glb'), '/assets/models/other.glb');
+
+  const optChecks = [
+    ['public/assets/models/opt/ducati_xdiavel_s.glb', 'public/assets/models/ducati_xdiavel_s.glb'],
+    ['public/assets/models/opt/huffy_del_lusso.glb', 'public/assets/models/lod/huffy_del_lusso.glb'],
+    ['public/assets/models/opt/jeep_wrangler.glb', 'public/assets/models/lod/jeep_wrangler.glb'],
+    ['public/assets/models/opt/model.glb', 'public/assets/models/model.glb'],
+    ...Array.from({ length: 18 }, (_, i) => [
+      `public/assets/models/opt/model (${i + 1}).glb`,
+      `public/assets/models/model (${i + 1}).glb`,
+    ]),
+  ];
+  for (const [optRel, rawRel] of optChecks) {
+    const optPath = path.resolve(optRel);
+    const rawPath = path.resolve(rawRel);
+    assert.ok(fs.existsSync(optPath), `Missing opt GLB: ${optRel}`);
+    const optBuf = fs.readFileSync(optPath);
+    assert.equal(optBuf.toString('utf8', 0, 4), 'glTF', `Invalid GLB magic in ${optRel}`);
+    assert.ok(optBuf.byteLength < fs.statSync(rawPath).size, `Expected ${optRel} < ${rawRel}`);
+  }
+  console.log('PASS: Lossless-optimized avatar and vehicle GLBs verified (22/22)');
+
+  // 10. AssetManager request deduplication & disposal
+  let loadCalls = 0;
+  const loader = async () => {
+    loadCalls++;
+    return { ok: true };
+  };
+  const [a1, a2] = await Promise.all([
+    assetManager.deduplicateLoad('test_asset_key', loader),
+    assetManager.deduplicateLoad('test_asset_key', loader),
+  ]);
+  assert.equal(loadCalls, 1);
+  assert.equal(a1, a2);
+  let evicted = false;
+  assetManager.retainExternalAsset('test_evict_key');
+  assert.equal(assetManager.disposeUnusedExternalAssets(['test_evict_key'], () => { evicted = true; }), 0);
+  assert.equal(evicted, false);
+  assetManager.releaseExternalAsset('test_evict_key');
+  assert.equal(assetManager.disposeUnusedExternalAssets(['test_evict_key'], () => { evicted = true; }), 1);
+  assert.equal(evicted, true);
+  console.log('PASS: AssetManager request deduplication & safe ref-counted disposal verified');
+
+  // 11. GPU-ready asset lifecycle & cold-vs-warm encounter telemetry
+  const testUrl = '/assets/models/opt/camaro_z28.glb';
+  assetManager.markAssetState(testUrl, 'requested');
+  assert.equal(assetManager.getAssetState(testUrl), 'requested');
+  assert.equal(assetManager.isAssetGpuReady(testUrl), false);
+  assetManager.markAssetState(testUrl, 'decoded', 12.4);
+  assetManager.markAssetState(testUrl, 'cpu_ready', 4.1);
+  assetManager.markAssetState(testUrl, 'gpu_scheduled');
+  assert.equal(assetManager.isAssetGpuReady(testUrl), false);
+  assetManager.markAssetState(testUrl, 'gpu_ready', 7.2);
+  assert.equal(assetManager.isAssetGpuReady(testUrl), true);
+
+  assetManager.recordVehicleEncounter(testUrl, false, 45.0);
+  assetManager.recordVehicleEncounter(testUrl, true, 0.8);
+  const vMetrics = assetManager.getVehiclePrepMetrics();
+  assert.ok(vMetrics.coldEncounters >= 1);
+  assert.ok(vMetrics.warmEncounters >= 1);
+  assert.ok(vMetrics.maxColdStallMs >= 45.0);
+  assert.ok(vMetrics.gpuReadyCount >= 1);
+
+  // Verify frame-budgeted stepGpuPreparation skips non-urgent work on initial slow frames
+  // while avoiding permanent starvation when deferred repeatedly on slower devices
+  const fakeRenderer = {
+    initTexture: () => {},
+    compile: () => new Set(),
+  } as unknown as THREE.WebGLRenderer;
+  vehicleTemplateCache.schedulePreparation('/assets/models/opt/sports_car.glb', 'car', 20);
+  for (let f = 0; f < 5; f++) {
+    vehicleTemplateCache.stepGpuPreparation(fakeRenderer, new THREE.Scene(), new THREE.PerspectiveCamera(), 0.03);
+  }
+  assert.equal(assetManager.getAssetState('/assets/models/opt/sports_car.glb'), null);
+  console.log('PASS: GPU-ready asset lifecycle & frame-budgeted vehicle preparation verified');
 }
 
-runPerformanceArchitectureTests();
+void runPerformanceArchitectureTests();

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { avatarFor } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { assetManager } from '../assets/assetManager';
+import { extendMeshoptLoader } from '../assets/gltfLoaderConfig';
 import {
   ClonedVehicleRigInstance,
   vehicleTemplateCache,
@@ -697,7 +698,9 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
   const rigKey = resolveVehicleRigKey(url, 'motorcycle');
-  const gltf = useGLTF(url);
+  const wasGpuReadyRef = useRef(assetManager.isAssetGpuReady(url));
+  const mountStartRef = useRef(performance.now());
+  const gltf = useGLTF(url, false, false, extendMeshoptLoader);
   const instance = useMemo(
     () => vehicleTemplateCache.acquireClone(url, 'motorcycle', gltf.scene),
     [url, gltf.scene]
@@ -724,6 +727,7 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   });
 
   useEffect(() => {
+    assetManager.recordVehicleEncounter(url, wasGpuReadyRef.current, performance.now() - mountStartRef.current);
     const rig = instance.rig;
     const fSteer = rig.flSteer ?? null;
     const fSpin = rig.flSpin ?? null;
@@ -854,7 +858,9 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
-  const gltf = useGLTF(url);
+  const wasGpuReadyRef = useRef(assetManager.isAssetGpuReady(url));
+  const mountStartRef = useRef(performance.now());
+  const gltf = useGLTF(url, false, false, extendMeshoptLoader);
   const instance = useMemo(
     () => vehicleTemplateCache.acquireClone(url, 'bicycle', gltf.scene),
     [url, gltf.scene]
@@ -862,6 +868,7 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
   const rigRef = useRef<WheelPivotRig | null>(null);
 
   useEffect(() => {
+    assetManager.recordVehicleEncounter(url, wasGpuReadyRef.current, performance.now() - mountStartRef.current);
     rigRef.current = instance.rig;
     return () => {
       vehicleTemplateCache.releaseClone(instance);
@@ -982,7 +989,9 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
 }) => {
   const shouldAnimate = animateWheels ?? isDriven;
   const rigKey = resolveVehicleRigKey(url, 'car');
-  const gltf = useGLTF(url);
+  const wasGpuReadyRef = useRef(assetManager.isAssetGpuReady(url));
+  const mountStartRef = useRef(performance.now());
+  const gltf = useGLTF(url, false, false, extendMeshoptLoader);
   const instance = useMemo<ClonedVehicleRigInstance>(
     () => vehicleTemplateCache.acquireClone(url, 'car', gltf.scene),
     [url, gltf.scene]
@@ -1001,6 +1010,7 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   });
 
   useEffect(() => {
+    assetManager.recordVehicleEncounter(url, wasGpuReadyRef.current, performance.now() - mountStartRef.current);
     rigRef.current = {
       rig: instance.rig,
       tailMats: instance.tailMats,

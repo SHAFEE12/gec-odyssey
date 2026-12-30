@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { getCampusAsset } from './campusAssetRegistry';
+import { extendMeshoptLoader } from './gltfLoaderConfig';
 import { CharacterAnimationState } from '../character/characterTypes';
 import {
   hasRiggedSkeleton,
@@ -56,7 +57,7 @@ const GltfModelMesh: React.FC<GltfAssetProps> = ({
   animationSpeedScale = 1.0,
   clipOverrides,
 }) => {
-  const gltf = useGLTF(url);
+  const gltf = useGLTF(url, false, false, extendMeshoptLoader);
   const mixerCtrlRef = useRef<SkeletalAnimationController | null>(null);
 
   const isRigged = useMemo(() => hasRiggedSkeleton(gltf.scene), [gltf.scene]);
@@ -135,7 +136,8 @@ export const ModelWithFallback: React.FC<ModelWithFallbackProps> = ({
 }) => {
   const entry = getCampusAsset(assetId);
 
-  if (!entry || !entry.modelUrl) {
+  const targetUrl = entry?.optimizedUrl ?? entry?.modelUrl;
+  if (!entry || !targetUrl) {
     return <>{fallback}</>;
   }
 
@@ -143,7 +145,7 @@ export const ModelWithFallback: React.FC<ModelWithFallbackProps> = ({
     <ModelErrorBoundary fallback={fallback}>
       <Suspense fallback={fallback}>
         <GltfModelMesh
-          url={entry.modelUrl}
+          url={targetUrl}
           position={entry.transform.position}
           rotation={entry.transform.rotation}
           scale={entry.transform.scale}
