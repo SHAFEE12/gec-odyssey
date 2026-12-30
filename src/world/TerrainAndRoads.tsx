@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { CuboidCollider, CylinderCollider, RigidBody, TrimeshCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { assetManager } from '../assets/assetManager';
 import { QUALITY_PRESETS, useGameStore } from '../state/gameStore';
 import { PondWater } from './PondWater';
+import { buildMergedBoxGeometry } from './StaticBatch';
 import {
   getPondBedHeightLocal,
   POND_CENTER_X,
@@ -166,13 +167,36 @@ export const TerrainAndRoads: React.FC = () => {
   const grassGroundGeo = useMemo(() => buildGrassGroundWithPondCutout(), []);
   const pondBasinGeo = useMemo(() => buildPondBasinVisualGeometry(), []);
   const pondColliderData = useMemo(() => buildPondBasinColliderData(), []);
+  const parkingLinesGeo = useMemo(
+    () =>
+      buildMergedBoxGeometry(
+        [-14.2, -10.8, -6.2, -3.4, 3.4, 6.2].map((x) => ({
+          pos: [x, 0, 0] as const,
+          size: [0.14, 0.004, 3.6] as const,
+        }))
+      ),
+    []
+  );
+  const rockGeo = useMemo(() => new THREE.DodecahedronGeometry(1, 0), []);
+  const bollardGeo = useMemo(() => new THREE.CylinderGeometry(0.13, 0.16, 0.56, 10), []);
+  const lilyPadGeo = useMemo(() => {
+    const g = new THREE.CircleGeometry(1, 12, 0.25, Math.PI * 1.82);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  }, []);
+  const flowerGeo = useMemo(() => new THREE.ConeGeometry(0.09, 0.11, 7), []);
 
   useEffect(() => {
     return () => {
       grassGroundGeo.dispose();
       pondBasinGeo.dispose();
+      parkingLinesGeo.dispose();
+      rockGeo.dispose();
+      bollardGeo.dispose();
+      lilyPadGeo.dispose();
+      flowerGeo.dispose();
     };
-  }, [grassGroundGeo, pondBasinGeo]);
+  }, [grassGroundGeo, pondBasinGeo, parkingLinesGeo, rockGeo, bollardGeo, lilyPadGeo, flowerGeo]);
 
   // Deterministic shoreline stones & floating lily pads around shallow banks
   const shorelineRocks = useMemo(() => {
@@ -214,6 +238,73 @@ export const TerrainAndRoads: React.FC = () => {
     });
     return pads;
   }, []);
+
+  const wetRocks = useMemo(() => shorelineRocks.filter((r) => r.y < POND_WATER_Y), [shorelineRocks]);
+  const dryRocks = useMemo(() => shorelineRocks.filter((r) => r.y >= POND_WATER_Y), [shorelineRocks]);
+  const lilyFlowers = useMemo(() => lilyPads.filter((p) => p.hasFlower), [lilyPads]);
+
+  const wetRockInstRef = useRef<THREE.InstancedMesh>(null);
+  const dryRockInstRef = useRef<THREE.InstancedMesh>(null);
+  const bollardInstRef = useRef<THREE.InstancedMesh>(null);
+  const lilyPadInstRef = useRef<THREE.InstancedMesh>(null);
+  const lilyFlowerInstRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D();
+    if (wetRockInstRef.current) {
+      wetRocks.forEach((r, i) => {
+        dummy.position.set(r.x, r.y, r.z);
+        dummy.rotation.set(0, r.ry, 0);
+        dummy.scale.set(r.sx, r.sy, r.sz);
+        dummy.updateMatrix();
+        wetRockInstRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      wetRockInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (dryRockInstRef.current) {
+      dryRocks.forEach((r, i) => {
+        dummy.position.set(r.x, r.y, r.z);
+        dummy.rotation.set(0, r.ry, 0);
+        dummy.scale.set(r.sx, r.sy, r.sz);
+        dummy.updateMatrix();
+        dryRockInstRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      dryRockInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (bollardInstRef.current) {
+      let idx = 0;
+      for (const side of [1, -1] as const) {
+        for (const bx of GHAT_BOLLARD_X) {
+          dummy.position.set(bx, 0.28, 17.55 * side);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          bollardInstRef.current.setMatrixAt(idx++, dummy.matrix);
+        }
+      }
+      bollardInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (lilyPadInstRef.current) {
+      lilyPads.forEach((p, i) => {
+        dummy.position.set(p.x, POND_WATER_Y + 0.012, p.z);
+        dummy.rotation.set(0, p.rot, 0);
+        dummy.scale.set(p.r, 1, p.r);
+        dummy.updateMatrix();
+        lilyPadInstRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      lilyPadInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+    if (lilyFlowerInstRef.current) {
+      lilyFlowers.forEach((p, i) => {
+        dummy.position.set(p.x, POND_WATER_Y + 0.057, p.z);
+        dummy.rotation.set(0, p.rot, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        lilyFlowerInstRef.current!.setMatrixAt(i, dummy.matrix);
+      });
+      lilyFlowerInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [wetRocks, dryRocks, lilyPads, lilyFlowers]);
 
   const roadRough = isWet ? 0.24 : 0.85;
   const roadMetal = isWet ? 0.16 : 0.04;
@@ -479,66 +570,53 @@ export const TerrainAndRoads: React.FC = () => {
               </group>
             ))}
 
-            {/* Low pedestrian stone bollards blocking vehicles at ghat entrances */}
+            {/* Low pedestrian stone bollards blocking vehicles at ghat entrances (colliders only; visuals instanced below) */}
             {GHAT_BOLLARD_X.map((bx, bIdx) => (
-              <group key={`bollard_${side}_${bIdx}`} position={[bx, 0.28, 17.55 * side]}>
-                <CylinderCollider args={[0.28, 0.15]} />
-                <mesh castShadow receiveShadow>
-                  <cylinderGeometry args={[0.13, 0.16, 0.56, 10]} />
-                  <meshStandardMaterial map={plazaPbr.map} color="#b5aca0" roughness={0.8} />
-                </mesh>
-              </group>
+              <CylinderCollider
+                key={`bollard_${side}_${bIdx}`}
+                args={[0.28, 0.15]}
+                position={[bx, 0.28, 17.55 * side]}
+              />
             ))}
           </RigidBody>
         ))}
 
-        {/* Natural shoreline boulders */}
-        {shorelineRocks.map((rock, idx) => (
-          <mesh
-            key={`rock_${idx}`}
-            position={[rock.x, rock.y, rock.z]}
-            rotation={[0, rock.ry, 0]}
-            scale={[rock.sx, rock.sy, rock.sz]}
-            castShadow
-            receiveShadow
-          >
-            <dodecahedronGeometry args={[1, 0]} />
-            <meshStandardMaterial
-              color={rock.y < POND_WATER_Y ? '#525750' : '#7a786e'}
-              roughness={rock.y < POND_WATER_Y ? 0.35 : 0.88}
-            />
-          </mesh>
-        ))}
-
-        {/* Floating lily pads & lotus blooms */}
-        {lilyPads.map((pad, idx) => (
-          <group key={`lily_${idx}`} position={[pad.x, POND_WATER_Y + 0.012, pad.z]} rotation={[0, pad.rot, 0]}>
-            <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-              <circleGeometry args={[pad.r, 12, 0.25, Math.PI * 1.82]} />
-              <meshStandardMaterial color="#3d7344" roughness={0.55} />
-            </mesh>
-            {pad.hasFlower && (
-              <mesh position={[0, 0.045, 0]} castShadow>
-                <coneGeometry args={[0.09, 0.11, 7]} />
-                <meshStandardMaterial color="#f2a7bb" roughness={0.5} />
-              </mesh>
-            )}
-          </group>
-        ))}
+        {/* Instanced ghat bollards, shoreline boulders, and lily pads/flowers */}
+        <instancedMesh
+          ref={bollardInstRef}
+          args={[bollardGeo, undefined, GHAT_BOLLARD_X.length * 2]}
+          castShadow
+          receiveShadow
+        >
+          <meshStandardMaterial map={plazaPbr.map} color="#b5aca0" roughness={0.8} />
+        </instancedMesh>
+        {wetRocks.length > 0 && (
+          <instancedMesh ref={wetRockInstRef} args={[rockGeo, undefined, wetRocks.length]} castShadow receiveShadow>
+            <meshStandardMaterial color="#525750" roughness={0.35} />
+          </instancedMesh>
+        )}
+        {dryRocks.length > 0 && (
+          <instancedMesh ref={dryRockInstRef} args={[rockGeo, undefined, dryRocks.length]} castShadow receiveShadow>
+            <meshStandardMaterial color="#7a786e" roughness={0.88} />
+          </instancedMesh>
+        )}
+        <instancedMesh ref={lilyPadInstRef} args={[lilyPadGeo, undefined, lilyPads.length]} receiveShadow>
+          <meshStandardMaterial color="#3d7344" roughness={0.55} />
+        </instancedMesh>
+        {lilyFlowers.length > 0 && (
+          <instancedMesh ref={lilyFlowerInstRef} args={[flowerGeo, undefined, lilyFlowers.length]} castShadow>
+            <meshStandardMaterial color="#f2a7bb" roughness={0.5} />
+          </instancedMesh>
+        )}
 
         {/* Translucent animated pond water surface (rendered last for clean alpha blending) */}
         <PondWater />
       </group>
 
-      {/* Painted Parking Bay Markings at Main Gate & Plaza */}
-      <group position={[0, 0.036, 59]}>
-        {[-14.2, -10.8, -6.2, -3.4, 3.4, 6.2].map((x) => (
-          <mesh key={`park_${x}`} rotation={[-Math.PI / 2, 0, 0]} position={[x, 0, 0]}>
-            <planeGeometry args={[0.14, 3.6]} />
-            <meshStandardMaterial color="#e6dfd3" roughness={0.8} />
-          </mesh>
-        ))}
-      </group>
+      {/* Painted Parking Bay Markings at Main Gate & Plaza (batched) */}
+      <mesh position={[0, 0.036, 59]} geometry={parkingLinesGeo}>
+        <meshStandardMaterial color="#e6dfd3" roughness={0.8} />
+      </mesh>
 
       {/* Campus Playground / Sports Field (West side) */}
       <group position={[-70, 0, 22]}>

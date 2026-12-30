@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import { CollisionEnterPayload, CuboidCollider, RapierRigidBody, RigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { inputManager } from '../input/inputManager';
@@ -12,6 +13,8 @@ import {
   useGameStore,
 } from '../state/gameStore';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
+import { extendMeshoptLoader } from '../assets/gltfLoaderConfig';
+import { vehicleTemplateCache } from '../assets/vehicleTemplateCache';
 import { MotorcycleMesh } from './MotorcycleMesh';
 import { BicycleMesh } from './BicycleMesh';
 import { CarMesh } from './CarMesh';
@@ -786,8 +789,22 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       }
       if (!withinGlbLoadRadius) {
         glbCheckTimerRef.current += dt;
-        if (glbCheckTimerRef.current >= 0.4) {
+        if (glbCheckTimerRef.current >= 0.35) {
           glbCheckTimerRef.current = 0;
+          const playerSpeedMs = liveVehicleTransform.active
+            ? Math.abs(liveVehicleTransform.speedMs)
+            : 0;
+          const prepR = (lowMemoryMode ? 52 : 86) + Math.min(60, playerSpeedMs * 3.5);
+          if (useHighDetailVehicleGlb && dist <= prepR) {
+            const entry = getCampusAsset(config.assetId);
+            const prepUrl = entry?.optimizedUrl ?? entry?.modelUrl;
+            if (prepUrl) {
+              const priority = dist <= 70 ? 90 : 55;
+              vehicleTemplateCache.schedulePreparation(prepUrl, config.kind, priority, (u) => {
+                useGLTF.preload(u, false, false, extendMeshoptLoader);
+              });
+            }
+          }
           const enterR = lowMemoryMode ? 38 : 64;
           if (dist <= enterR) {
             setWithinGlbLoadRadius(true);
