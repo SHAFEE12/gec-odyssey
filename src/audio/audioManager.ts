@@ -7,8 +7,20 @@ import {
   getFootstepAcoustics,
   SoundEventDeduplicator,
 } from './spatialAudio';
-import { loadOptionalAudioBuffer } from './audioAssetRegistry';
+import { COMBAT_AUDIO_ASSET_IDS, loadOptionalAudioBuffer } from './audioAssetRegistry';
 import type { VoiceLipSyncSample } from '../character/facialAnimationDriver';
+
+export type MusicTrackId =
+  | 'none'
+  | 'menu'
+  | 'exploration'
+  | 'racing'
+  | 'combat_suspense'
+  | 'combat_confrontation'
+  | 'combat_active'
+  | 'combat_critical'
+  | 'combat_victory'
+  | 'combat_defeat';
 
 class AudioManager {
   private ctx: AudioContext | null = null;
@@ -26,6 +38,7 @@ class AudioManager {
   private musicVol = 0.55;
   private muted = false;
   private voiceDucking = false;
+  private dialogueDucking = false;
   private active = false;
   private indoor = false;
   private zoneId: AudioZoneId = 'main_gate';
@@ -71,9 +84,13 @@ class AudioManager {
   };
   private decodedBufferCache = new Map<string, AudioBuffer>();
   private pendingBufferLoads = new Map<string, Promise<AudioBuffer | null>>();
-  private activeMusicTrack: 'none' | 'menu' | 'exploration' | 'racing' = 'none';
+  private activeMusicTrack: MusicTrackId = 'none';
   private activeMusicSource: AudioBufferSourceNode | null = null;
   private activeMusicGain: GainNode | null = null;
+  private musicRequestToken = 0;
+  private combatPreloadPromise: Promise<void> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatActive = false;
   private campusAmbienceSource: AudioBufferSourceNode | null = null;
 
   public unlockAndStart(): void {
@@ -702,15 +719,172 @@ class AudioManager {
   private combatResumePending = false;
   private combatPlayed = 0;
   private combatSkipped = 0;
-  public getCombatAudioStatus(): { context: string; active: boolean; muted: boolean; played: number; skipped: number; sfxVolume: number } {
+  public getCombatAudioStatus(): { context: string; active: boolean; muted: boolean; played: number; skipped: number; sfxVolume: number; preloaded: number } {
+    const preloaded = COMBAT_AUDIO_ASSET_IDS.filter((id) => this.decodedBufferCache.has(id)).length;
     return { context: this.ctx?.state ?? 'missing', active: this.active, muted: this.muted,
-      played: this.combatPlayed, skipped: this.combatSkipped, sfxVolume: this.sfxVol };
+      played: this.combatPlayed, skipped: this.combatSkipped, sfxVolume: this.sfxVol, preloaded };
   }
-  /** Original non-musical noise effects. Reuses the noise buffer, SFX bus and voice ducking.
-   * Eight transient voices maximum; every node is disconnected on completion.
+
+  public async preloadCombatAudio(): Promise<void> {
+    if (!this.ctx) return;
+    if (this.combatPreloadPromise) return this.combatPreloadPromise;
+    this.combatPreloadPromise = Promise.all(
+      COMBAT_AUDIO_ASSET_IDS.map((id) => this.getCachedAudioBuffer(id))
+    ).then(() => undefined).finally(() => {
+      this.combatPreloadPromise = null;
+    });
+    return this.combatPreloadPromise;
+  }
+
+  private playCombatBuffer(
+    assetId: string,
+    position: { x: number; y: number; z: number },
+    opts: {
+      local: boolean;
+      gain: number;
+      pitchMin?: number;
+      pitchMax?: number;
+      offsetSec?: number;
+      durationSec?: number;
+      fadeOutSec?: number;
+    }
+  ): boolean {
+    if (!this.ctx || !this.sfxGain || !this.active || this.muted || this.ctx.state !== 'running') return false;
+    if (this.combatVoices >= 10) return false;
+    const buf = this.decodedBufferCache.get(assetId);
+    if (!buf) return false;
+
+    const now = this.ctx.currentTime;
+    const pitchMin = opts.pitchMin ?? 0.94;
+    const pitchMax = opts.pitchMax ?? 1.06;
+    const rate = pitchMin + Math.random() * (pitchMax - pitchMin);
+    const volJitter = 0.9 + Math.random() * 0.2;
+    const peakGain = Math.max(0.001, opts.gain * volJitter);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.setValueAtTime(rate, now);
+
+    const gain = this.ctx.createGain();
+    const offset = Math.min(Math.max(0, opts.offsetSec ?? 0), Math.max(0, buf.duration - 0.05));
+    const maxAvail = Math.max(0.05, (buf.duration - offset) / rate);
+    const dur = opts.durationSec ? Math.min(maxAvail, opts.durationSec) : maxAvail;
+    const fadeOut = Math.min(dur * 0.45, opts.fadeOutSec ?? 0.04);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+    if (fadeOut > 0.01 && dur > fadeOut + 0.015) {
+      gain.gain.setValueAtTime(peakGain, now + dur - fadeOut);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+    }
+
+    let pan: PannerNode | null = null;
+    src.connect(gain);
+    if (opts.local) {
+      gain.connect(this.sfxGain);
+    } else {
+      pan = this.ctx.createPanner();
+      pan.panningModel = 'HRTF';
+      pan.distanceModel = 'inverse';
+      pan.refDistance = 3.5;
+      pan.rolloffFactor = 1.0;
+      pan.maxDistance = 24;
+      pan.positionX.value = position.x;
+      pan.positionY.value = position.y + 1;
+      pan.positionZ.value = position.z;
+      gain.connect(pan);
+      pan.connect(this.sfxGain);
+    }
+
+    this.combatVoices++;
+    this.combatPlayed++;
+    const ownerContext = this.ctx;
+    src.onended = () => {
+      src.disconnect();
+      gain.disconnect();
+      pan?.disconnect();
+      if (this.ctx === ownerContext) {
+        this.combatVoices = Math.max(0, this.combatVoices - 1);
+      }
+    };
+    src.start(now, offset, dur + 0.01);
+    return true;
+  }
+
+  public playCombatGrunt(
+    type: 'attack' | 'hurt',
+    position: { x: number; y: number; z: number },
+    local = false
+  ): void {
+    if (!this.ctx || !this.sfxGain || !this.active || this.muted || this.ctx.state !== 'running') return;
+    if (![position.x, position.y, position.z].every(Number.isFinite)) return;
+    const dedupKey = `combat_grunt_${type}_${local ? 'local' : 'remote'}`;
+    if (!this.dedup.canPlay(dedupKey, type === 'attack' ? 240 : 280)) return;
+
+    if (type === 'attack') {
+      this.playCombatBuffer('sfx.combat.grunt_attack', position, {
+        local,
+        gain: 0.42,
+        pitchMin: 0.92,
+        pitchMax: 1.08,
+        durationSec: 0.5,
+        fadeOutSec: 0.08,
+      });
+    } else {
+      const sliceOffset = (Math.floor(Math.random() * 3) * 0.65);
+      this.playCombatBuffer('sfx.combat.grunt_hurt', position, {
+        local,
+        gain: 0.45,
+        pitchMin: 0.9,
+        pitchMax: 1.1,
+        offsetSec: sliceOffset,
+        durationSec: 0.48,
+        fadeOutSec: 0.1,
+      });
+    }
+  }
+
+  public setCriticalHealthHeartbeat(active: boolean): void {
+    if (this.heartbeatActive === active) return;
+    this.heartbeatActive = active;
+    if (!active) {
+      if (this.heartbeatTimer !== null) {
+        globalThis.clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
+      return;
+    }
+    const pulse = () => {
+      if (!this.heartbeatActive || !this.ctx || !this.sfxGain || !this.active || this.muted || this.ctx.state !== 'running') {
+        return;
+      }
+      const now = this.ctx.currentTime;
+      [0, 0.19].forEach((offset, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'sine';
+        const startFreq = idx === 0 ? 64 : 52;
+        osc.frequency.setValueAtTime(startFreq, now + offset);
+        osc.frequency.exponentialRampToValueAtTime(30, now + offset + 0.12);
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.linearRampToValueAtTime(idx === 0 ? 0.22 : 0.15, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.14);
+        osc.connect(gain);
+        gain.connect(this.sfxGain!);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.16);
+      });
+    };
+    pulse();
+    if (this.heartbeatTimer !== null) globalThis.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = globalThis.setInterval(pulse, 680);
+  }
+
+  /** Plays recorded combat audio assets with pitch/volume variation, 3D spatialization,
+   * deduplication, voice capping, and procedural fallback when buffers are not yet decoded.
    */
   public playCombatEffect(kind: 'attack' | 'hit' | 'block' | 'parry' | 'dodge' | 'knockout' | 'recover'
-    | 'foot' | 'countdown' | 'round' | 'victory' | 'defeat', position: { x: number; y: number; z: number }, attack?: 'light' | 'heavy' | 'kick', local = false): void {
+    | 'foot' | 'miss' | 'countdown' | 'round' | 'victory' | 'defeat', position: { x: number; y: number; z: number }, attack?: 'light' | 'heavy' | 'kick', local = false): void {
     if (this.ctx?.state === 'suspended' && this.active) {
       if (this.combatResumePending) { this.combatSkipped++; return; }
       const context = this.ctx;
@@ -722,10 +896,91 @@ class AudioManager {
       return;
     }
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || !this.active || this.muted
-      || this.ctx.state !== 'running' || this.combatVoices >= 8
+      || this.ctx.state !== 'running' || this.combatVoices >= 10
       || ![position.x, position.y, position.z].every(Number.isFinite)) { this.combatSkipped++; return; }
+
+    const cooldownMs = kind === 'foot' ? 170 : kind === 'attack' || kind === 'miss' ? 90 : 50;
+    if (!this.dedup.canPlay(`combat_${kind}_${attack ?? ''}_${local ? 'L' : 'R'}`, cooldownMs)) {
+      return;
+    }
+
+    let playedReal = false;
+    if (kind === 'hit') {
+      if (attack === 'kick') {
+        playedReal = this.playCombatBuffer('sfx.combat.kick', position, {
+          local, gain: 0.72, pitchMin: 0.92, pitchMax: 1.08,
+        });
+      } else if (attack === 'heavy') {
+        playedReal = this.playCombatBuffer('sfx.combat.impact_heavy', position, {
+          local, gain: 0.78, pitchMin: 0.88, pitchMax: 1.02,
+        });
+      } else {
+        const lightId = Math.random() < 0.5 ? 'sfx.combat.punch_light' : 'sfx.combat.punch_fist';
+        playedReal = this.playCombatBuffer(lightId, position, {
+          local, gain: 0.65, pitchMin: 0.92, pitchMax: 1.09,
+        });
+      }
+    } else if (kind === 'attack' || kind === 'miss' || kind === 'dodge') {
+      const pitchMin = kind === 'attack' && attack === 'heavy' ? 0.84 : kind === 'miss' ? 0.88 : 1.04;
+      const pitchMax = kind === 'attack' && attack === 'heavy' ? 0.96 : kind === 'miss' ? 1.02 : 1.22;
+      playedReal = this.playCombatBuffer('sfx.combat.whoosh', position, {
+        local,
+        gain: kind === 'dodge' ? 0.42 : kind === 'miss' ? 0.48 : 0.52,
+        pitchMin,
+        pitchMax,
+        durationSec: kind === 'attack' && attack === 'light' ? 0.24 : 0.34,
+        fadeOutSec: 0.06,
+      });
+    } else if (kind === 'block' || kind === 'parry') {
+      playedReal = this.playCombatBuffer('sfx.combat.impact_heavy', position, {
+        local,
+        gain: kind === 'parry' ? 0.55 : 0.45,
+        pitchMin: kind === 'parry' ? 1.25 : 1.12,
+        pitchMax: kind === 'parry' ? 1.42 : 1.24,
+        durationSec: 0.22,
+        fadeOutSec: 0.05,
+      });
+      if (kind === 'parry') {
+        this.playTone(1040 + Math.random() * 120, 0.11, 'triangle', 0.09);
+      }
+    } else if (kind === 'knockout') {
+      const fallId = Math.random() < 0.6 ? 'sfx.combat.fall_heavy' : 'sfx.combat.fall_alt';
+      playedReal = this.playCombatBuffer(fallId, position, {
+        local, gain: 0.78, pitchMin: 0.92, pitchMax: 1.05,
+      });
+    } else if (kind === 'foot') {
+      const stepOffset = Math.floor(Math.random() * 6) * 0.42;
+      playedReal = this.playCombatBuffer('sfx.combat.footsteps', position, {
+        local,
+        gain: 0.32,
+        pitchMin: 0.92,
+        pitchMax: 1.1,
+        offsetSec: stepOffset,
+        durationSec: 0.16,
+        fadeOutSec: 0.04,
+      });
+    } else if (kind === 'victory') {
+      [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => this.playTone(n, 0.24, 'triangle', 0.11, i * 0.1));
+      this.combatPlayed++;
+      return;
+    } else if (kind === 'defeat') {
+      [329.63, 293.66, 220].forEach((n, i) => this.playTone(n, 0.28, 'sine', 0.1, i * 0.14));
+      this.playCombatBuffer('sfx.combat.grunt_hurt', position, {
+        local: true, gain: 0.4, pitchMin: 0.9, pitchMax: 1.0, durationSec: 0.5, fadeOutSec: 0.1,
+      });
+      this.combatPlayed++;
+      return;
+    } else if (kind === 'countdown' || kind === 'round') {
+      this.playTone(kind === 'round' ? 784 : 523.25, 0.14, 'triangle', 0.1);
+      this.combatPlayed++;
+      return;
+    }
+
+    if (playedReal) return;
+
+    // Procedural fallback when recorded audio buffer is not yet loaded/decoded
     const now = this.ctx.currentTime;
-    const movement = kind === 'attack' || kind === 'dodge' || kind === 'foot';
+    const movement = kind === 'attack' || kind === 'dodge' || kind === 'foot' || kind === 'miss';
     const duration = kind === 'attack' && attack === 'kick' ? 0.22 : movement ? 0.14 : kind === 'hit' ? 0.16 : 0.2;
     const src = this.ctx.createBufferSource(), filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain(), pan = this.ctx.createPanner();
@@ -736,7 +991,7 @@ class AudioManager {
     gain.gain.setValueAtTime(kind === 'attack' && attack === 'kick' ? 0.13 :
       movement ? 0.075 : kind === 'hit' ? 0.16 : 0.1, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 5; pan.rolloffFactor = 0.6; pan.maxDistance = 22;
+    pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 3.5; pan.rolloffFactor = 1.0; pan.maxDistance = 24;
     pan.positionX.value = position.x; pan.positionY.value = position.y + 1; pan.positionZ.value = position.z;
     src.connect(filter); filter.connect(gain);
     if (local) gain.connect(this.sfxGain);
@@ -963,11 +1218,12 @@ class AudioManager {
   }
 
   public async setMusicTrack(
-    track: 'none' | 'menu' | 'exploration' | 'racing',
-    crossfadeSec = 1.2
+    track: MusicTrackId,
+    crossfadeSec = 1.0
   ): Promise<void> {
     if (this.activeMusicTrack === track) return;
     this.activeMusicTrack = track;
+    const reqToken = ++this.musicRequestToken;
 
     if (!this.ctx || !this.musicGain) return;
     if (this.ctx.state === 'suspended' && track !== 'none') {
@@ -994,27 +1250,63 @@ class AudioManager {
 
     if (track === 'none') return;
 
+    if (track === 'combat_victory' || track === 'combat_defeat') {
+      const notes =
+        track === 'combat_victory'
+          ? [392.0, 493.88, 587.33, 783.99]
+          : [293.66, 261.63, 220.0, 174.61];
+      notes.forEach((freq, i) => {
+        if (!this.ctx || !this.musicGain) return;
+        const start = this.ctx.currentTime + i * 0.14;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = track === 'combat_victory' ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        g.gain.setValueAtTime(0.001, start);
+        g.gain.linearRampToValueAtTime(0.18, start + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0005, start + 0.55);
+        osc.connect(g);
+        g.connect(this.musicGain);
+        osc.start(start);
+        osc.stop(start + 0.6);
+      });
+      return;
+    }
+
     const assetId =
       track === 'menu'
         ? 'music.main_theme'
         : track === 'racing'
           ? 'music.racing_theme'
-          : 'music.campus_exploration';
+          : track === 'combat_active' || track === 'combat_critical'
+            ? 'music.combat_intense'
+            : 'music.campus_exploration';
 
     const buf = await this.getCachedAudioBuffer(assetId);
-    if (!buf || !this.ctx || !this.musicGain || this.activeMusicTrack !== track) return;
+    if (!buf || !this.ctx || !this.musicGain || this.activeMusicTrack !== track || this.musicRequestToken !== reqToken) {
+      return;
+    }
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
+    if (track === 'combat_critical') {
+      src.playbackRate.setValueAtTime(1.06, this.ctx.currentTime);
+    }
     const bounds = this.trimSilentLoopEdges(buf);
     src.loopStart = bounds.start;
     src.loopEnd = bounds.end;
 
     const trackGain = this.ctx.createGain();
     const startTime = this.ctx.currentTime;
+    const targetLevel =
+      track === 'combat_suspense' || track === 'combat_confrontation'
+        ? 0.28
+        : track === 'combat_active' || track === 'combat_critical'
+          ? 0.85
+          : 1.0;
     trackGain.gain.setValueAtTime(0.0001, startTime);
-    trackGain.gain.linearRampToValueAtTime(1.0, startTime + crossfadeSec);
+    trackGain.gain.linearRampToValueAtTime(targetLevel, startTime + crossfadeSec);
 
     src.connect(trackGain);
     trackGain.connect(this.musicGain);
@@ -1067,6 +1359,10 @@ class AudioManager {
   public dispose(): void {
     this.combatResumePending = false;
     this.combatVoices = 0;
+    this.setCriticalHealthHeartbeat(false);
+    this.dialogueDucking = false;
+    this.combatPreloadPromise = null;
+    this.musicRequestToken++;
     if (this.birdTimer !== null) {
       window.clearTimeout(this.birdTimer);
       this.birdTimer = null;
@@ -1127,15 +1423,22 @@ class AudioManager {
   }
 
   public isVoiceDucking(): boolean {
-    return this.voiceDucking;
+    return this.voiceDucking || this.dialogueDucking;
+  }
+
+  public setDialogueDucking(ducking: boolean): void {
+    if (this.dialogueDucking === ducking) return;
+    this.dialogueDucking = ducking;
+    this.applyVolumes();
   }
 
   private applyVolumes(): void {
     if (!this.ctx || !this.masterGain || !this.sfxGain || !this.ambienceGain) return;
     const now = this.ctx.currentTime;
     const master = this.muted ? 0 : this.masterVol;
-    const duckMul = this.voiceDucking ? 0.62 : 1;
-    const musicDuckMul = this.voiceDucking ? 0.35 : 1;
+    const isDucking = this.voiceDucking || this.dialogueDucking;
+    const duckMul = isDucking ? 0.62 : 1;
+    const musicDuckMul = isDucking ? 0.35 : 1;
     this.masterGain.gain.setTargetAtTime(master, now, 0.05);
     this.sfxGain.gain.setTargetAtTime(this.sfxVol * duckMul, now, 0.08);
     this.ambienceGain.gain.setTargetAtTime((this.active ? this.ambienceVol : 0) * duckMul, now, 0.15);

@@ -39,9 +39,9 @@ export function computeBenchAnchors(
   ];
 
   return {
-    seatPos: toWorld(slotLocalX, 0, 0.16),
-    footPos: toWorld(slotLocalX, 0, 0.54),
-    standPos: toWorld(slotLocalX, 0, 0.86),
+    seatPos: toWorld(slotLocalX, 0, 0.22),
+    footPos: toWorld(slotLocalX, 0, 0.56),
+    standPos: toWorld(slotLocalX, 0, 0.92),
     approachPos: toWorld(slotLocalX, 0, 1.35),
     yaw: benchRotY,
     seatTopY: benchPos[1] + BENCH_GEOMETRY.seatTopY,
@@ -51,8 +51,8 @@ export function computeBenchAnchors(
 // Pond bench at campusLayout BENCH_POSITIONS[5]: { pos: [-22, 0, -26.5], rotY: -0.35 }
 export const POND_BENCH_POS: readonly [number, number, number] = [-22, 0, -26.5];
 export const POND_BENCH_ROT_Y = -0.35;
-export const POND_BENCH_SALEEM_ANCHOR = computeBenchAnchors(POND_BENCH_POS, POND_BENCH_ROT_Y, -0.46);
-export const POND_BENCH_SANA_ANCHOR = computeBenchAnchors(POND_BENCH_POS, POND_BENCH_ROT_Y, 0.44);
+export const POND_BENCH_SALEEM_ANCHOR = computeBenchAnchors(POND_BENCH_POS, POND_BENCH_ROT_Y, -0.35);
+export const POND_BENCH_SANA_ANCHOR = computeBenchAnchors(POND_BENCH_POS, POND_BENCH_ROT_Y, 0.34);
 
 /**
  * Calibrates seated hip depth, thigh slope, knee bend, and grounded feet for an
@@ -64,7 +64,8 @@ export function computeScaledSitPose(
   seatTopY: number,
   groundY: number,
   elapsedSec: number,
-  out: CharacterPose
+  out: CharacterPose,
+  opts?: { gender?: 'male' | 'female' }
 ): void {
   computeCharacterPose('sit', elapsedSec, out);
 
@@ -74,21 +75,24 @@ export function computeScaledSitPose(
   const thighLen = 0.446 * avatarScale;
   const shinAndFootLen = 0.502 * avatarScale;
 
-  // Seated pelvis center sits ~9 cm above seat surface so thighs rest cleanly on wood.
-  const targetHipHeight = Math.max(0.32, seatTopY - groundY + 0.09);
+  // Seated pelvis center sits ~14.2 cm above bench plank top so thighs & skirt clear wood cleanly.
+  const targetHipHeight = Math.max(0.36, seatTopY - groundY + 0.142);
   const hipDrop = targetHipHeight - restHipHeight;
   out.bodyY = hipDrop / Math.max(0.5, avatarScale) + Math.sin(elapsedSec * 1.6) * 0.004;
 
-  // Solve thigh downward angle so knee height minus shinAndFootLen plants soles near groundY.
-  const desiredKneeY = shinAndFootLen - 0.015;
-  const dropToKnee = THREE.MathUtils.clamp((targetHipHeight - desiredKneeY) / Math.max(0.2, thighLen), 0.12, 0.72);
+  // Keep knees neatly together so skirt/trouser meshes stay draped smoothly over thighs.
+  out.legStraddle = opts?.gender === 'female' ? -0.012 : 0.015;
+
+  // Solve thigh downward angle so knee height minus shinAndFootLen plants soles cleanly in front of plank.
+  const desiredKneeY = Math.min(shinAndFootLen - 0.015, targetHipHeight - 0.025);
+  const dropToKnee = THREE.MathUtils.clamp((targetHipHeight - desiredKneeY) / Math.max(0.2, thighLen), 0.1, 0.72);
   const thighFwdRad = Math.acos(dropToKnee);
 
   out.leftLegX = -thighFwdRad;
   out.rightLegX = -thighFwdRad;
   // Keep shins vertical in front of the bench edge.
-  out.leftKneeX = thighFwdRad - 0.04;
-  out.rightKneeX = thighFwdRad - 0.04;
-  out.leftFootX = 0.04;
-  out.rightFootX = 0.04;
+  out.leftKneeX = thighFwdRad - 0.03;
+  out.rightKneeX = thighFwdRad - 0.03;
+  out.leftFootX = 0.03;
+  out.rightFootX = 0.03;
 }

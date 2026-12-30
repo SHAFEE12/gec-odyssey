@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   AUDIO_ZONES,
   computeDistanceAttenuation,
@@ -11,9 +13,11 @@ import {
 } from '../src/audio/spatialAudio';
 import {
   AUDIO_ASSET_REGISTRY,
+  COMBAT_AUDIO_ASSET_IDS,
   getAudioAsset,
   loadOptionalAudioBuffer,
 } from '../src/audio/audioAssetRegistry';
+import { audioManager } from '../src/audio/audioManager';
 
 // 1. Environmental sound zone selection (all 11+ campus zones)
 assert.equal(selectAudioZone({ x: 0, z: 68, buildingId: null }), 'main_gate');
@@ -107,3 +111,46 @@ console.log('PASS: Sound event deduplication cooldown guard');
   assert.equal(loadedUnknown, null);
 }
 console.log('PASS: Optional recorded audio asset registry & procedural fallback');
+
+// 8. Combat audio asset registry & on-disk verification
+{
+  assert.ok(COMBAT_AUDIO_ASSET_IDS.length >= 11);
+  for (const id of COMBAT_AUDIO_ASSET_IDS) {
+    const entry = getAudioAsset(id);
+    assert.ok(entry, `Missing combat audio registry entry: ${id}`);
+    assert.ok(entry.url, `Combat audio entry must have a non-null URL: ${id}`);
+    const diskPath = path.join(process.cwd(), 'public', entry.url.replace(/^\//, ''));
+    assert.ok(fs.existsSync(diskPath), `Combat audio file missing on disk: ${diskPath}`);
+    const stat = fs.statSync(diskPath);
+    assert.ok(stat.size > 1000, `Combat audio file must not be empty: ${diskPath}`);
+  }
+  const kalyani = getAudioAsset('music.kalyani');
+  assert.ok(kalyani?.url);
+  assert.ok(fs.existsSync(path.join(process.cwd(), 'public', kalyani.url.replace(/^\//, ''))));
+}
+console.log('PASS: All combat audio assets registered, present on disk, and non-empty');
+
+// 9. Combat audio manager API safety, dialogue ducking, and state transitions
+{
+  audioManager.setDialogueDucking(true);
+  assert.equal(audioManager.isVoiceDucking(), true);
+  audioManager.setDialogueDucking(false);
+  assert.equal(audioManager.isVoiceDucking(), false);
+
+  audioManager.playCombatEffect('attack', { x: 0, y: 0, z: 0 }, 'light', true);
+  audioManager.playCombatEffect('hit', { x: 1, y: 0, z: 2 }, 'heavy', false);
+  audioManager.playCombatEffect('miss', { x: 0, y: 0, z: 0 }, 'kick', true);
+  audioManager.playCombatEffect('knockout', { x: 1, y: 0, z: 2 }, undefined, false);
+  audioManager.playCombatGrunt('attack', { x: 0, y: 0, z: 0 }, true);
+  audioManager.playCombatGrunt('hurt', { x: 1, y: 0, z: 2 }, false);
+  audioManager.setCriticalHealthHeartbeat(true);
+  audioManager.setCriticalHealthHeartbeat(false);
+  await audioManager.setMusicTrack('combat_suspense', 0.2);
+  await audioManager.setMusicTrack('combat_active', 0.2);
+  await audioManager.setMusicTrack('combat_critical', 0.2);
+  await audioManager.setMusicTrack('combat_victory', 0.2);
+  await audioManager.setMusicTrack('none', 0.1);
+  const status = audioManager.getCombatAudioStatus();
+  assert.equal(typeof status.preloaded, 'number');
+}
+console.log('PASS: Combat audio manager API, dialogue ducking, and music state transitions');

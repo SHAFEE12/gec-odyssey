@@ -9,6 +9,7 @@ import { resolveLocalizedText } from './storyTypes';
 export const StoryDialogueOverlay: React.FC = () => {
   const phase = useGameStore((s) => s.phase);
   const activeDialogue = useStoryStore((s) => s.activeDialogue);
+  const conversationOutOfRange = useStoryStore((s) => s.conversationOutOfRange);
   const locale = useStoryStore((s) => s.locale);
   const subtitlesEnabled = useStoryStore((s) => s.subtitlesEnabled);
   const getCurrentDialogueView = useStoryStore((s) => s.getCurrentDialogueView);
@@ -21,19 +22,37 @@ export const StoryDialogueOverlay: React.FC = () => {
   const view = getCurrentDialogueView();
 
   const isHandsFree = view?.source === 'hands_free';
+  const isInteractive = view?.source === 'interactive';
+
+  useEffect(() => {
+    const active = Boolean(view) && phase === 'playing';
+    audioManager.setDialogueDucking(active);
+    return () => {
+      audioManager.setDialogueDucking(false);
+    };
+  }, [view, phase]);
 
   useEffect(() => {
     if (!view || phase !== 'playing') return;
-    if (!isHandsFree) {
+    if (!isHandsFree && !isInteractive) {
       inputManager.exitPointerLock();
     }
     if (view.voiceAssetId) {
       void audioManager.playVoiceOver(view.voiceAssetId);
     }
-  }, [view?.treeId, view?.nodeId, view?.text, phase, isHandsFree]);
+  }, [view?.treeId, view?.nodeId, view?.text, phase, isHandsFree, isInteractive]);
+
+  useEffect(() => {
+    const active = Boolean(view) && phase === 'playing';
+    audioManager.setDialogueDucking(active);
+    return () => {
+      audioManager.setDialogueDucking(false);
+    };
+  }, [view, phase]);
 
   useEffect(() => {
     if (!view || phase !== 'playing') return;
+    if (isInteractive && conversationOutOfRange) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyE') {
         if (view.choices.length === 0) {
@@ -58,11 +77,88 @@ export const StoryDialogueOverlay: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [view, phase, advanceDialogue, selectDialogueChoice]);
+  }, [view, phase, isInteractive, conversationOutOfRange, advanceDialogue, selectDialogueChoice]);
 
   if (phase !== 'playing' || !activeDialogue || !view) return null;
 
   const charDef = getStoryCharacter(view.speakerId);
+
+  if (isInteractive) {
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          bottom: 22,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 27,
+          width: 'min(640px, 92vw)',
+          padding: '13px 18px',
+          background: 'rgba(9, 12, 17, 0.88)',
+          border: '1px solid rgba(229, 184, 105, 0.28)',
+          borderRadius: 10,
+          backdropFilter: 'blur(10px)',
+          color: '#f8fafc',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5)',
+        }}
+        role="status"
+        aria-label={view.speakerName}
+      >
+        {conversationOutOfRange ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <span style={{ fontSize: '0.88rem', color: '#fbbf24' }}>
+              {locale === 'hi'
+                ? 'बातचीत जारी रखने के लिए आँगन के पास लौटें।'
+                : 'Return closer to the courtyard to continue the confrontation.'}
+            </span>
+          </div>
+        ) : (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: charDef.appearance.accentColor, letterSpacing: '0.04em' }}>
+                {view.speakerName}
+              </span>
+              {view.choices.length === 0 && (
+                <button
+                  type="button"
+                  className="aaa-text-btn"
+                  style={{ fontSize: '0.75rem', opacity: 0.9 }}
+                  onClick={() => {
+                    audioManager.playUiConfirm();
+                    advanceDialogue();
+                  }}
+                >
+                  {view.hasMoreLines
+                    ? locale === 'hi' ? 'आगे [E / Space]' : 'Next [E / Space]'
+                    : locale === 'hi' ? 'आगे बढ़ें [E / Space]' : 'Continue [E / Space]'}
+                </button>
+              )}
+            </div>
+            {subtitlesEnabled && (
+              <div style={{ fontSize: '0.97rem', lineHeight: 1.48 }}>{view.text}</div>
+            )}
+            {view.choices.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                {view.choices.map((ch, idx) => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className="aaa-choice"
+                    onClick={() => {
+                      audioManager.playUiConfirm();
+                      selectDialogueChoice(ch.id);
+                    }}
+                  >
+                    [{idx + 1}] {resolveLocalizedText(ch.label, locale)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
 
   if (isHandsFree) {
     return (
@@ -124,10 +220,9 @@ export const StoryDialogueOverlay: React.FC = () => {
             />
             <div>
               <div className="story-speaker-name">{view.speakerName}</div>
-              <div className="story-speaker-role">
-                {resolveLocalizedText(charDef.role, locale)} · {view.emotion}
-                {view.source === 'phone' ? ' · Phone' : ''}
-              </div>
+              {view.source === 'phone' && (
+                <div className="story-speaker-role">Phone</div>
+              )}
             </div>
           </div>
 

@@ -3,7 +3,6 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
   livePlayerTransform,
-  liveVehiclePositions,
   liveVehicleTransform,
   useGameStore,
 } from '../state/gameStore';
@@ -15,11 +14,15 @@ import {
   lerpCharacterPose,
 } from '../character/characterAnimator';
 import { AvatarGltfView } from '../character/AvatarGltfView';
+import { getNormalizedAvatarScale } from '../../shared/character/avatarCatalog';
 import { createDefaultFacialInput, FacialDriverInput } from '../character/facialAnimationDriver';
 import { createSocialAnimationPlayer } from '../character/socialAnimationPlayer';
 import { isPointNearRingRoad } from '../racing/raceTracks';
 import { liveRaceRuntime } from '../racing/raceStore';
 import { liveTrafficPositions } from '../vehicles/trafficRoutes';
+import { simulationLoop } from '../engine/simulationLoop';
+import { SpatialEntry, worldSpatialGrid } from '../engine/spatialHashGrid';
+import { evaluateSimulationTier, NPC_TIER_THRESHOLDS, SimulationTier } from '../engine/simulationTier';
 import { NpcObstacle } from './npcSteering';
 import { createNpcSimState, stepNpcSimState } from './npcSimulation';
 import { liveNpcPositions } from './npcState';
@@ -42,6 +45,7 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const activeDialogueNpcId = useGameStore((s) => s.activeDialogue?.npcId ?? null);
 
   const simRef = useRef(createNpcSimState(config));
+  const tierRef = useRef<SimulationTier>('DISTANT');
   const walkCycleRef = useRef(0);
   const idleTimeRef = useRef(Math.random() * 10);
   const animTimerRef = useRef(0);
@@ -54,6 +58,7 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const socialClipRef = useRef<string | null>(null);
   const playSocial = React.useMemo(createSocialAnimationPlayer, []);
   const obstaclesScratchRef = useRef<NpcObstacle[]>([]);
+  const spatialHitsScratchRef = useRef<SpatialEntry[]>([]);
   const playersScratchRef = useRef<Array<{ x: number; y: number; z: number }>>([
     { x: 0, y: 0, z: 0 },
   ]);
@@ -72,12 +77,18 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
       state: sim.state,
       activity: sim.activity,
     };
+    worldSpatialGrid.upsert(config.id, 'npc', sim.x, sim.y, sim.z, 0.55);
     return () => {
       delete liveNpcPositions[config.id];
+      worldSpatialGrid.remove(config.id, 'npc');
     };
   }, [config]);
 
   useFrame((_, delta) => {
+    if (!simulationLoop.isSubsystemEnabled('npcs')) {
+      if (rootRef.current) rootRef.current.visible = false;
+      return;
+    }
     // In solo mode pause freezes NPCs; in multiplayer server NPCs continue running while locally paused
     if (mpMode === 'solo' && phase !== 'playing') return;
     if (mpMode === 'multiplayer' && (phase === 'menu' || phase === 'loading')) return;
@@ -85,6 +96,11 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
     const rawDt = Math.min(delta, 0.05);
     const sim = simRef.current;
     const isTalking = activeDialogueNpcId === config.id;
+    const distToPlayer = Math.hypot(livePlayerTransform.x - sim.x, livePlayerTransform.z - sim.z);
+    const tier = evaluateSimulationTier(distToPlayer, tierRef.current, NPC_TIER_THRESHOLDS, {
+      isPriority: isTalking,
+    });
+    tierRef.current = tier;
 
     let isGreeting = false;
 
@@ -106,14 +122,18 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
         sim.isMoving = sampled.state === 'WALKING' || sampled.speed > 0.2;
       }
     } else {
-      // Single-player deterministic NPC step using unified shared simulation
-      const distToPlayer = Math.hypot(livePlayerTransform.x - sim.x, livePlayerTransform.z - sim.z);
-      const isVisibleSim = distToPlayer < 72 || isTalking;
+      // Single-player deterministic NPC step using unified shared simulation & spatial hash grid
+      const isVisibleSim = tier === 'NEAR' || tier === 'MEDIUM';
       let dt = rawDt;
       if (!isVisibleSim) {
         farSimTimerRef.current += rawDt;
         if (farSimTimerRef.current < 0.25) return;
         dt = Math.min(farSimTimerRef.current, 0.25);
+        farSimTimerRef.current = 0;
+      } else if (tier === 'MEDIUM') {
+        farSimTimerRef.current += rawDt;
+        if (farSimTimerRef.current < 0.05) return;
+        dt = Math.min(farSimTimerRef.current, 0.08);
         farSimTimerRef.current = 0;
       }
 
@@ -128,40 +148,42 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
             kind: 'player',
           });
         }
-        for (const key in liveNpcPositions) {
-          if (key === config.id) continue;
-          const other = liveNpcPositions[key];
-          const dSq = (other.x - sim.x) * (other.x - sim.x) + (other.z - sim.z) * (other.z - sim.z);
-          if (dSq < 12.0) {
-            obs.push({ x: other.x, z: other.z, radius: 0.55, kind: 'npc' });
-          }
-        }
-        for (const vid in liveVehiclePositions) {
-          const v = liveVehiclePositions[vid];
-          const dSq = (v.x - sim.x) * (v.x - sim.x) + (v.z - sim.z) * (v.z - sim.z);
-          if (dSq < 45.0) {
-            const isMovingVeh =
-              liveVehicleTransform.active &&
-              liveVehicleTransform.id === vid &&
-              Math.abs(liveVehicleTransform.speedMs) > 1.2;
-            obs.push({
-              x: v.x,
-              z: v.z,
-              radius: isMovingVeh ? 2.1 : 1.5,
-              kind: isMovingVeh ? 'vehicle_moving' : 'vehicle_parked',
-            });
-          }
-        }
-        for (const tid in liveTrafficPositions) {
-          const t = liveTrafficPositions[tid];
-          const dSq = (t.x - sim.x) * (t.x - sim.x) + (t.z - sim.z) * (t.z - sim.z);
-          if (dSq < 64.0) {
-            obs.push({
-              x: t.x,
-              z: t.z,
-              radius: t.kind === 'car' ? 2.3 : 1.6,
-              kind: Math.abs(t.speedMs) > 0.6 ? 'vehicle_moving' : 'vehicle_parked',
-            });
+        const hits = worldSpatialGrid.queryRadiusInto(sim.x, sim.z, 8.5, spatialHitsScratchRef.current);
+        for (let hi = 0; hi < hits.length; hi++) {
+          const h = hits[hi];
+          if (h.kind === 'npc' && h.id !== config.id) {
+            const dx = h.x - sim.x;
+            const dz = h.z - sim.z;
+            if (dx * dx + dz * dz < 12.0) {
+              obs.push({ x: h.x, z: h.z, radius: 0.55, kind: 'npc' });
+            }
+          } else if (h.kind === 'vehicle') {
+            const dx = h.x - sim.x;
+            const dz = h.z - sim.z;
+            if (dx * dx + dz * dz < 45.0) {
+              const isMovingVeh =
+                liveVehicleTransform.active &&
+                liveVehicleTransform.id === h.id &&
+                Math.abs(liveVehicleTransform.speedMs) > 1.2;
+              obs.push({
+                x: h.x,
+                z: h.z,
+                radius: isMovingVeh ? 2.1 : 1.5,
+                kind: isMovingVeh ? 'vehicle_moving' : 'vehicle_parked',
+              });
+            }
+          } else if (h.kind === 'traffic') {
+            const dx = h.x - sim.x;
+            const dz = h.z - sim.z;
+            if (dx * dx + dz * dz < 64.0) {
+              const t = liveTrafficPositions[h.id];
+              obs.push({
+                x: h.x,
+                z: h.z,
+                radius: t?.kind === 'car' ? 2.3 : 1.6,
+                kind: t && Math.abs(t.speedMs) > 0.6 ? 'vehicle_moving' : 'vehicle_parked',
+              });
+            }
           }
         }
       }
@@ -188,24 +210,24 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
       isGreeting = res.isGreeting;
     }
 
-    const distToPlayer = Math.hypot(livePlayerTransform.x - sim.x, livePlayerTransform.z - sim.z);
-    avatarCheckRef.current += rawDt;
-    if (avatarCheckRef.current >= 0.3) {
-      avatarCheckRef.current = 0;
-      const shouldShow = isTalking || distToPlayer < (avatarVisibleRef.current ? 76 : 70);
-      if (shouldShow !== avatarVisibleRef.current) {
-        avatarVisibleRef.current = shouldShow;
-        setShowAvatar(shouldShow);
+    // Latch avatar mount once approached so walking near/far never unmounts/remounts skeletons
+    if (!avatarVisibleRef.current && (tier === 'NEAR' || tier === 'MEDIUM')) {
+      avatarCheckRef.current += rawDt;
+      if (avatarCheckRef.current >= 0.15) {
+        avatarCheckRef.current = 0;
+        avatarVisibleRef.current = true;
+        setShowAvatar(true);
       }
     }
-    const isVisible = distToPlayer < 72 || isTalking;
-    const isMidRange = distToPlayer >= 36;
+    const isVisible = tier === 'NEAR' || tier === 'MEDIUM';
+    const isMidRange = tier === 'MEDIUM';
     if (rootRef.current) {
       rootRef.current.visible = isVisible;
       rootRef.current.position.set(sim.x, sim.y, sim.z);
       rootRef.current.rotation.y = sim.yaw;
     }
 
+    worldSpatialGrid.upsert(config.id, 'npc', sim.x, sim.y, sim.z, 0.55);
     liveNpcPositions[config.id] = {
       id: config.id,
       name: config.name,
@@ -222,7 +244,7 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
     if (!isVisible) return;
 
     // Distance-gated facial expressions, blinking & eye contact (disabled for distant NPCs)
-    const facialEnabled = isTalking || distToPlayer < 14;
+    const facialEnabled = isTalking || (tier === 'NEAR' && distToPlayer < 14);
     if (facialEnabled) {
       facialStateRef.current.blinkingEnabled = true;
       facialStateRef.current.emotion = isTalking || isGreeting ? 'warm' : 'neutral';
@@ -288,17 +310,20 @@ export const NpcController: React.FC<NpcControllerProps> = ({ config }) => {
   const spawnWp = simRef.current;
   return (
     <group ref={rootRef} position={[spawnWp.x, spawnWp.y, spawnWp.z]}>
-      {showAvatar && (
-        <AvatarGltfView
-          url={npcAvatarUrl(config.id, config.name)}
-          poseRef={currentPoseRef}
-          fallback={null}
-          scale={1.22}
-          animationLod
-          facialStateRef={facialStateRef}
-          afterPose={(root, dt) => playSocial(root, socialClipRef.current, dt)}
-        />
-      )}
+      {showAvatar && (() => {
+        const url = npcAvatarUrl(config.id, config.name);
+        return (
+          <AvatarGltfView
+            url={url}
+            poseRef={currentPoseRef}
+            fallback={null}
+            scale={getNormalizedAvatarScale(url)}
+            animationLod
+            facialStateRef={facialStateRef}
+            afterPose={(root, dt) => playSocial(root, socialClipRef.current, dt)}
+          />
+        );
+      })()}
     </group>
   );
 };

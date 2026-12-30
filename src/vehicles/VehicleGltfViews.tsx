@@ -5,6 +5,11 @@ import * as THREE from 'three';
 import { avatarFor } from '../../shared/character/avatarCatalog';
 import { useCharacterStore } from '../character/characterStore';
 import { assetManager } from '../assets/assetManager';
+import {
+  ClonedVehicleRigInstance,
+  vehicleTemplateCache,
+} from '../assets/vehicleTemplateCache';
+import { simulationLoop } from '../engine/simulationLoop';
 import { getCampusAsset } from '../assets/campusAssetRegistry';
 import { AvatarGltfView } from '../character/AvatarGltfView';
 import {
@@ -41,12 +46,7 @@ import {
   VehicleMotionSample,
   VehicleRiderState,
 } from './vehicleAnimationStateMachine';
-import {
-  buildBicycleWheelRig,
-  buildCarWheelRig,
-  buildSportsBikeWheelRig,
-  WheelPivotRig,
-} from './wheelRigHelper';
+import { WheelPivotRig } from './wheelRigHelper';
 
 /**
  * Shared dev-only live IK target snapshot for Vehicle Calibration Overlay.
@@ -328,6 +328,7 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
   });
 
   const applyContacts = (root: THREE.Object3D) => {
+    if (!simulationLoop.isSubsystemEnabled('ik')) return;
     const activeRig = rigKey ? getCalibratedVehicleRig(rigKey) : contactRig;
     const frame = vehicleFrameRef?.current;
     const parent = root.parent;
@@ -336,6 +337,7 @@ export const SeatedAvatarRider: React.FC<SeatedAvatarRiderProps> = ({
     const profile = getAvatarSkeletonProfile(root);
     profileRef.current = profile;
     if (!profile.isComplete) return;
+    simulationLoop.counters.ikSolvesThisFrame += 1;
 
     const rt = riderRuntimeRef.current;
     const motion = getMotionSample();
@@ -667,6 +669,7 @@ interface MotorcycleGltfViewProps {
   showRider?: boolean;
   lightweightRider?: boolean;
   riderAccentColor?: string;
+  riderAvatarUrlOverride?: string;
   scale?: number;
   yOffset?: number;
   passenger?: VehiclePassengerSpec | null;
@@ -685,6 +688,7 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   showRider,
   lightweightRider = false,
   riderAccentColor,
+  riderAvatarUrlOverride,
   scale = 0.94,
   yOffset = 0,
   passenger = null,
@@ -694,7 +698,10 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
   const rigKey = resolveVehicleRigKey(url, 'motorcycle');
   const gltf = useGLTF(url);
-  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const instance = useMemo(
+    () => vehicleTemplateCache.acquireClone(url, 'motorcycle', gltf.scene),
+    [url, gltf.scene]
+  );
 
   const nodesRef = useRef<{
     fSteer: THREE.Object3D | null;
@@ -717,40 +724,12 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
   });
 
   useEffect(() => {
-    const isSportsBike = url.includes('sports_bike');
-    const isDucati = url.includes('ducati');
-    cloned.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (m.isMesh) {
-        // Hide Sketchfab baked headlight-beam cone mesh that protrudes 0.5m in front of the Ducati
-        if (isDucati && m.name.includes('lights_position_front_and_back_glows')) {
-          m.visible = false;
-          return;
-        }
-        m.castShadow = !isSportsBike;
-        m.receiveShadow = true;
-      }
-    });
-
-    let rig: WheelPivotRig | null = null;
-    let fSteer = cloned.getObjectByName('bone_wheel_F_steer') ?? null;
-    let fSpin =
-      cloned.getObjectByName('bone_wheel_F_rotation') ??
-      cloned.getObjectByName('Wheel_F') ??
-      null;
-    let bSpin =
-      cloned.getObjectByName('bone_wheel_B_rotation') ??
-      cloned.getObjectByName('Wheel_B') ??
-      null;
-    const fSusp = cloned.getObjectByName('bone_wheel_F_suspension') ?? null;
-    const bSusp = cloned.getObjectByName('bone_wheel_B_suspension') ?? null;
-
-    if (isSportsBike && !fSpin && !bSpin) {
-      rig = buildSportsBikeWheelRig(cloned);
-      fSteer = rig.flSteer ?? null;
-      fSpin = rig.flSpin ?? null;
-      bSpin = rig.rlSpin ?? null;
-    }
+    const rig = instance.rig;
+    const fSteer = rig.flSteer ?? null;
+    const fSpin = rig.flSpin ?? null;
+    const bSpin = rig.rlSpin ?? null;
+    const fSusp = rig.flSusp ?? null;
+    const bSusp = rig.rlSusp ?? null;
 
     nodesRef.current = {
       fSteer,
@@ -758,17 +737,15 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
       bSpin,
       fSusp,
       bSusp,
-      fSuspBaseY: fSusp?.position.y ?? 0,
-      bSuspBaseY: bSusp?.position.y ?? 0,
+      fSuspBaseY: instance.fSuspBaseY,
+      bSuspBaseY: instance.bSuspBaseY,
       rig,
     };
 
     return () => {
-      if (rig) {
-        for (const g of rig.disposables) g.dispose();
-      }
+      vehicleTemplateCache.releaseClone(instance);
     };
-  }, [cloned, url]);
+  }, [instance]);
 
   useFrame(() => {
     if (!shouldAnimate) return;
@@ -798,7 +775,7 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
       <group ref={frontWheelRef} visible={false} />
       <group ref={rearWheelRef} visible={false} />
       <VehicleContactShadow width={1.15} length={2.35} />
-      <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
+      <primitive object={instance.root} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
       {shouldRenderRider && (
         <SeatedAvatarRider
           offset={[0, 0, 0]}
@@ -806,6 +783,7 @@ const MotorcycleGltfInner: React.FC<Omit<MotorcycleGltfViewProps, 'fallback'>> =
           steerPivotRef={steerPivotRef}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
+          avatarUrlOverride={riderAvatarUrlOverride}
           contactRig={activeRig}
           rigKey={rigKey}
           vehicleFrameRef={tiltGroupRef}
@@ -850,6 +828,7 @@ interface BicycleGltfViewProps {
   showRider?: boolean;
   lightweightRider?: boolean;
   riderAccentColor?: string;
+  riderAvatarUrlOverride?: string;
   scale?: number;
   yOffset?: number;
   vehicleInstanceId?: string;
@@ -868,6 +847,7 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
   showRider,
   lightweightRider = false,
   riderAccentColor,
+  riderAvatarUrlOverride,
   scale = 0.0102,
   yOffset = 0.007,
   vehicleInstanceId,
@@ -875,23 +855,18 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
   const shouldAnimate = animateWheels ?? isDriven;
   const shouldRenderRider = showRider ?? (isDriven && !hideRider);
   const gltf = useGLTF(url);
-  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const instance = useMemo(
+    () => vehicleTemplateCache.acquireClone(url, 'bicycle', gltf.scene),
+    [url, gltf.scene]
+  );
   const rigRef = useRef<WheelPivotRig | null>(null);
 
   useEffect(() => {
-    cloned.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (m.isMesh) {
-        m.castShadow = false;
-        m.receiveShadow = true;
-      }
-    });
-    const rig = buildBicycleWheelRig(cloned);
-    rigRef.current = rig;
+    rigRef.current = instance.rig;
     return () => {
-      for (const g of rig.disposables) g.dispose();
+      vehicleTemplateCache.releaseClone(instance);
     };
-  }, [cloned]);
+  }, [instance]);
 
   useFrame(() => {
     if (!shouldAnimate) return;
@@ -925,7 +900,7 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
       <VehicleContactShadow width={0.95} length={2.1} />
       {/* Rotate Huffy Del Lusso 180° around Y so front wheel & handlebars point +Z forward */}
       <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]}>
-        <primitive object={cloned} scale={[scale, scale, scale]} />
+        <primitive object={instance.root} scale={[scale, scale, scale]} />
       </group>
       {shouldRenderRider && (
         <SeatedAvatarRider
@@ -935,6 +910,7 @@ const BicycleGltfInner: React.FC<Omit<BicycleGltfViewProps, 'fallback'>> = ({
           pedalCrankRef={pedalCrankRef}
           lightweight={lightweightRider}
           shirtColor={riderAccentColor}
+          avatarUrlOverride={riderAvatarUrlOverride}
           contactRig={activeRig}
           rigKey="huffy"
           vehicleFrameRef={tiltGroupRef}
@@ -1007,7 +983,10 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   const shouldAnimate = animateWheels ?? isDriven;
   const rigKey = resolveVehicleRigKey(url, 'car');
   const gltf = useGLTF(url);
-  const cloned = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const instance = useMemo<ClonedVehicleRigInstance>(
+    () => vehicleTemplateCache.acquireClone(url, 'car', gltf.scene),
+    [url, gltf.scene]
+  );
 
   const swAxisScratch = useMemo(() => new THREE.Vector3(), []);
 
@@ -1022,44 +1001,16 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
   });
 
   useEffect(() => {
-    const isHeavyCar = url.includes('jeep_wrangler');
-    const tailMats: THREE.MeshStandardMaterial[] = [];
-    cloned.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (m.isMesh) {
-        m.castShadow =
-          !isHeavyCar &&
-          (m.name.startsWith('Body') || m.name.includes('body') || m.name.includes('Bodypaint'));
-        m.receiveShadow = true;
-        if (
-          (m.name === 'BodyTaillights' || m.name.includes('tail_light')) &&
-          m.material &&
-          !Array.isArray(m.material)
-        ) {
-          const mat = (m.material as THREE.MeshStandardMaterial).clone();
-          m.material = mat;
-          tailMats.push(mat);
-        }
-      }
-    });
-
-    const rig = buildCarWheelRig(cloned, url);
     rigRef.current = {
-      rig,
-      tailMats,
-      suspBaseY: [
-        rig.flSusp?.position.y ?? 0,
-        rig.frSusp?.position.y ?? 0,
-        rig.rlSusp?.position.y ?? 0,
-        rig.rrSusp?.position.y ?? 0,
-      ],
+      rig: instance.rig,
+      tailMats: instance.tailMats,
+      suspBaseY: instance.suspBaseY,
     };
 
     return () => {
-      for (const mat of tailMats) mat.dispose();
-      for (const g of rig.disposables) g.dispose();
+      vehicleTemplateCache.releaseClone(instance);
     };
-  }, [cloned, url]);
+  }, [instance]);
 
   useFrame(() => {
     if (!shouldAnimate) return;
@@ -1127,7 +1078,7 @@ const CarGltfInner: React.FC<Omit<CarGltfViewProps, 'fallback'>> = ({
         <group ref={rrWheelSpinRef} visible={false} />
       </group>
       <VehicleContactShadow width={2.4} length={4.8} />
-      <primitive object={cloned} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
+      <primitive object={instance.root} position={[0, yOffset, 0]} scale={[scale, scale, scale]} />
       {isDriven && !hideDriver && (
         <SeatedAvatarRider
           offset={[0, 0, 0]}

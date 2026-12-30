@@ -33,9 +33,15 @@ import {
 } from './trafficRoutes';
 
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { EntityPool } from '../engine/entityPool';
+import { simulationLoop } from '../engine/simulationLoop';
+import { SpatialEntry, worldSpatialGrid } from '../engine/spatialHashGrid';
+import {
+  evaluateSimulationTier,
+  SimulationTier,
+  VEHICLE_TIER_THRESHOLDS,
+} from '../engine/simulationTier';
 
-const VISUAL_RADIUS_M = 95;
-const GLB_LOD_RADIUS_M = 44;
 const PHYSICS_RADIUS_M = 65;
 
 interface AgentAnimHandles {
@@ -131,7 +137,8 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
           : [0.26, 0.54, 0.78];
 
     const assetEntry = getCampusAsset(agent.assetId);
-    const allowGlb = Boolean(assetEntry?.modelUrl) && useGlb;
+    const glbUrl = assetEntry?.optimizedUrl ?? assetEntry?.modelUrl;
+    const allowGlb = Boolean(glbUrl) && useGlb;
     const baseLiftY = agent.kind === 'car' ? 0.72 : 0.56;
 
     const renderVehicleVisual = () => {
@@ -150,12 +157,12 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
             tiltGroupRef={tiltGroupRef}
           />
         );
-        if (allowGlb && assetEntry?.modelUrl) {
+        if (allowGlb && glbUrl) {
           return (
             <>
               <group ref={glbGroupRef}>
                 <CarGltfView
-                  url={assetEntry.modelUrl}
+                  url={glbUrl}
                   fallback={carFallback}
                   tiltGroupRef={tiltGroupRef}
                   flWheelPivotRef={flWheelPivotRef}
@@ -167,8 +174,8 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                   isDriven={false}
                   animateWheels
                   isBraking={false}
-                  scale={assetEntry.transform.scale?.[0] ?? 0.95}
-                  yOffset={assetEntry.transform.position[1]}
+                  scale={assetEntry!.transform.scale?.[0] ?? 0.95}
+                  yOffset={assetEntry!.transform.position[1]}
                   vehicleInstanceId={agent.id}
                 />
               </group>
@@ -193,12 +200,12 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
             tiltGroupRef={tiltGroupRef}
           />
         );
-        if (allowGlb && assetEntry?.modelUrl) {
+        if (allowGlb && glbUrl) {
           return (
             <>
               <group ref={glbGroupRef}>
                 <MotorcycleGltfView
-                  url={assetEntry.modelUrl}
+                  url={glbUrl}
                   fallback={motoFallback}
                   tiltGroupRef={tiltGroupRef}
                   steerPivotRef={steerPivotRef}
@@ -209,8 +216,8 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                   showRider
                   lightweightRider
                   riderAccentColor={agent.accentColor}
-                  scale={assetEntry.transform.scale?.[0] ?? 0.94}
-                  yOffset={assetEntry.transform.position[1]}
+                  scale={assetEntry!.transform.scale?.[0] ?? 0.94}
+                  yOffset={assetEntry!.transform.position[1]}
                   vehicleInstanceId={agent.id}
                 />
               </group>
@@ -235,12 +242,12 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
           pedalCrankRef={pedalCrankRef}
         />
       );
-      if (allowGlb && assetEntry?.modelUrl) {
+      if (allowGlb && glbUrl) {
         return (
           <>
             <group ref={glbGroupRef}>
               <BicycleGltfView
-                url={assetEntry.modelUrl}
+                url={glbUrl}
                 fallback={bikeFallback}
                 tiltGroupRef={tiltGroupRef}
                 steerPivotRef={steerPivotRef}
@@ -251,8 +258,8 @@ const TrafficAgentEntity: React.FC<TrafficAgentEntityProps> = React.memo(
                 animateWheels
                 showRider
                 riderAccentColor={agent.accentColor}
-                scale={assetEntry.transform.scale?.[0] ?? 0.0102}
-                yOffset={assetEntry.transform.position[1]}
+                scale={assetEntry!.transform.scale?.[0] ?? 0.0102}
+                yOffset={assetEntry!.transform.position[1]}
                 vehicleInstanceId={agent.id}
               />
             </group>
@@ -315,28 +322,67 @@ export const TrafficWorld: React.FC = () => {
   const agentsRef = useRef<TrafficAgentState[]>(
     INITIAL_TRAFFIC_SEEDS.map((seed) => createTrafficAgent(seed))
   );
+  const agentTiersRef = useRef<SimulationTier[]>(
+    INITIAL_TRAFFIC_SEEDS.map(() => 'DISTANT')
+  );
+  const agentAccumDtRef = useRef<number[]>(
+    INITIAL_TRAFFIC_SEEDS.map(() => 0)
+  );
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
   const rbRefs = useRef<(RapierRigidBody | null)[]>([]);
   const handlesRef = useRef<(AgentAnimHandles | null)[]>([]);
   const obstaclesScratchRef = useRef<TrafficObstacle[]>([]);
+  const spatialHitsScratchRef = useRef<SpatialEntry[]>([]);
   const quatScratch = useRef(new THREE.Quaternion());
   const yAxis = useRef(new THREE.Vector3(0, 1, 0));
 
   useEffect(() => {
-    for (const a of agentsRef.current) {
+    const pool = new EntityPool<{ idx: number }>(
+      'traffic',
+      agentsRef.current.length,
+      {
+        create: (slotIndex) => ({ idx: slotIndex }),
+        reset: (slot) => {
+          const a = agentsRef.current[slot.idx];
+          if (a) {
+            a.speedMs = 0;
+            a.steerAngle = 0;
+          }
+        },
+      },
+      agentsRef.current.length
+    );
+    const activeSlots: Array<{ idx: number }> = [];
+    for (let i = 0; i < agentsRef.current.length; i++) {
+      const slot = pool.acquire();
+      if (slot) activeSlots.push(slot);
+      const a = agentsRef.current[i];
       liveVehicleMotionById[a.id] = createVehicleMotionSample(a.kind);
+      worldSpatialGrid.upsert(a.id, 'traffic', a.x, a.y, a.z, a.kind === 'car' ? 2.2 : 1.0);
     }
+    simulationLoop.counters.pools.trafficCapacity = pool.capacity;
+    simulationLoop.counters.pools.trafficActive = pool.activeCount;
     return () => {
+      for (const s of activeSlots) pool.release(s);
+      pool.disposeAll();
+      simulationLoop.counters.pools.trafficActive = 0;
       for (const a of agentsRef.current) {
         delete liveTrafficPositions[a.id];
         delete liveVehicleMotionById[a.id];
+        worldSpatialGrid.remove(a.id, 'traffic');
       }
       audioManager.updateNearestTrafficAudio(false, 999, 0);
     };
   }, []);
 
   useFrame((_, delta) => {
-    if (mpMode === 'multiplayer' || phase !== 'playing') {
+    if (!simulationLoop.isSubsystemEnabled('traffic') || mpMode === 'multiplayer' || phase !== 'playing') {
+      if (!simulationLoop.isSubsystemEnabled('traffic')) {
+        for (let i = 0; i < groupRefs.current.length; i++) {
+          const g = groupRefs.current[i];
+          if (g) g.visible = false;
+        }
+      }
       audioManager.updateNearestTrafficAudio(false, 999, 0);
       return;
     }
@@ -346,45 +392,19 @@ export const TrafficWorld: React.FC = () => {
     const activeRaceId = liveRaceRuntime.activeRaceId;
     const refX = liveVehicleTransform.active ? liveVehicleTransform.x : livePlayerTransform.x;
     const refZ = liveVehicleTransform.active ? liveVehicleTransform.z : livePlayerTransform.z;
-
-    const obs = obstaclesScratchRef.current;
-    obs.length = 0;
-    for (let i = 0; i < agents.length; i++) {
-      const a = agents[i];
-      obs.push({
-        id: a.id,
-        x: a.x,
-        z: a.z,
-        speedMs: a.speedMs,
-        vx: Math.sin(a.yaw) * a.speedMs,
-        vz: Math.cos(a.yaw) * a.speedMs,
-        kind: a.kind,
-      });
-    }
-    if (liveVehicleTransform.active) {
-      obs.push({
-        id: 'player_vehicle',
-        x: liveVehicleTransform.x,
-        z: liveVehicleTransform.z,
-        speedMs: Math.abs(liveVehicleTransform.speedMs),
-        vx: Math.sin(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs,
-        vz: Math.cos(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs,
-        kind: liveVehicleTransform.kind,
-      });
-    } else {
-      obs.push({
-        id: 'player_foot',
-        x: livePlayerTransform.x,
-        z: livePlayerTransform.z,
-        speedMs: 0,
-        vx: 0,
-        vz: 0,
-        kind: 'pedestrian',
-      });
-    }
+    const refVx = liveVehicleTransform.active
+      ? Math.sin(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs
+      : 0;
+    const refVz = liveVehicleTransform.active
+      ? Math.cos(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs
+      : 0;
 
     let nearestDist = 999;
     let nearestSpeedKmh = 0;
+    let nearCount = 0;
+    let medCount = 0;
+    let distCount = 0;
+    let visibleVehicles = 0;
 
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
@@ -399,12 +419,84 @@ export const TrafficWorld: React.FC = () => {
 
       if (suppressedByRace) {
         delete liveTrafficPositions[a.id];
+        worldSpatialGrid.remove(a.id, 'traffic');
         if (grp) grp.visible = false;
         if (rb) rb.setNextKinematicTranslation({ x: a.x, y: -25, z: a.z });
         continue;
       }
 
-      stepTrafficAgent(a, obs, dt);
+      const dx = refX - a.x;
+      const dz = refZ - a.z;
+      const dist = Math.hypot(dx, dz);
+      const avx = Math.sin(a.yaw) * a.speedMs;
+      const avz = Math.cos(a.yaw) * a.speedMs;
+      const invD = dist > 0.01 ? 1 / dist : 0;
+      const closingSpeedMs = ((avx - refVx) * dx + (avz - refVz) * dz) * invD;
+
+      const tier = evaluateSimulationTier(dist, agentTiersRef.current[i], VEHICLE_TIER_THRESHOLDS, {
+        closingSpeedMs,
+      });
+      agentTiersRef.current[i] = tier;
+
+      if (tier === 'NEAR') nearCount++;
+      else if (tier === 'MEDIUM') medCount++;
+      else if (tier === 'DISTANT') distCount++;
+
+      // Stagger AI updates by distance tier with accumulated dt for continuous speed
+      agentAccumDtRef.current[i] += dt;
+      const aiStride = tier === 'NEAR' ? 1 : tier === 'MEDIUM' ? 2 : tier === 'DISTANT' ? 5 : 10;
+      if (simulationLoop.shouldRunStaggered(i, aiStride)) {
+        const stepDt = Math.min(agentAccumDtRef.current[i], 0.2);
+        agentAccumDtRef.current[i] = 0;
+
+        const obs = obstaclesScratchRef.current;
+        obs.length = 0;
+        if (tier !== 'CULLED') {
+          const hits = worldSpatialGrid.queryRadiusInto(a.x, a.z, 26, spatialHitsScratchRef.current);
+          for (let hi = 0; hi < hits.length; hi++) {
+            const h = hits[hi];
+            if (h.kind === 'traffic' && h.id !== a.id) {
+              const ot = liveTrafficPositions[h.id];
+              if (ot) {
+                obs.push({
+                  id: h.id,
+                  x: ot.x,
+                  z: ot.z,
+                  speedMs: ot.speedMs,
+                  vx: Math.sin(ot.yaw) * ot.speedMs,
+                  vz: Math.cos(ot.yaw) * ot.speedMs,
+                  kind: ot.kind,
+                });
+              }
+            }
+          }
+          if (dist < 28) {
+            if (liveVehicleTransform.active) {
+              obs.push({
+                id: 'player_vehicle',
+                x: liveVehicleTransform.x,
+                z: liveVehicleTransform.z,
+                speedMs: Math.abs(liveVehicleTransform.speedMs),
+                vx: refVx,
+                vz: refVz,
+                kind: liveVehicleTransform.kind,
+              });
+            } else {
+              obs.push({
+                id: 'player_foot',
+                x: livePlayerTransform.x,
+                z: livePlayerTransform.z,
+                speedMs: 0,
+                vx: 0,
+                vz: 0,
+                kind: 'pedestrian',
+              });
+            }
+          }
+        }
+        stepTrafficAgent(a, obs, stepDt);
+        worldSpatialGrid.upsert(a.id, 'traffic', a.x, a.y, a.z, a.kind === 'car' ? 2.2 : 1.0);
+      }
 
       liveTrafficPositions[a.id] = {
         x: a.x,
@@ -419,27 +511,31 @@ export const TrafficWorld: React.FC = () => {
         m.kind = a.kind;
         m.speedMs = a.speedMs;
         m.steerAngle = a.steerAngle;
-        m.leanAngle = a.kind === 'car' ? 0 : THREE.MathUtils.clamp(-a.steerAngle * 0.55 * Math.min(1, a.speedMs / 10), -0.32, 0.32);
+        m.leanAngle =
+          a.kind === 'car'
+            ? 0
+            : THREE.MathUtils.clamp(-a.steerAngle * 0.55 * Math.min(1, a.speedMs / 10), -0.32, 0.32);
         m.throttleLoad = a.speedMs > 1 ? 0.5 : 0;
         m.isBraking = a.speedMs < 0.8;
         m.isPedaling = a.kind === 'bicycle' && a.speedMs > 0.4;
         m.crankAngle = a.wheelSpin * 0.68;
       }
 
-      const dist = Math.hypot(a.x - refX, a.z - refZ);
       if (a.kind !== 'bicycle' && dist < nearestDist) {
         nearestDist = dist;
         nearestSpeedKmh = Math.abs(a.speedMs) * 3.6;
       }
 
+      const isVisual = tier !== 'CULLED';
       if (grp) {
-        grp.visible = dist <= VISUAL_RADIUS_M;
-        if (grp.visible) {
+        grp.visible = isVisual;
+        if (isVisual) {
+          visibleVehicles++;
           grp.position.set(a.x, 0, a.z);
           grp.rotation.y = a.yaw;
           const h = handlesRef.current[i];
           if (h) {
-            const showGlb = dist <= GLB_LOD_RADIUS_M;
+            const showGlb = tier === 'NEAR';
             if (h.glbGroup) h.glbGroup.visible = showGlb;
             if (h.lodGroup) h.lodGroup.visible = !showGlb;
             if (a.kind === 'car') {
@@ -476,6 +572,12 @@ export const TrafficWorld: React.FC = () => {
         }
       }
     }
+
+    simulationLoop.counters.activeVehicles = visibleVehicles;
+    simulationLoop.counters.nearEntities = nearCount;
+    simulationLoop.counters.mediumEntities = medCount;
+    simulationLoop.counters.distantEntities = distCount;
+    simulationLoop.counters.spatialGridItems = worldSpatialGrid.size;
 
     audioManager.updateNearestTrafficAudio(nearestDist < 26, nearestDist, nearestSpeedKmh);
   });

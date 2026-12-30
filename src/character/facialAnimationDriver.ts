@@ -303,33 +303,33 @@ export class FacialAnimationController {
         .sub(this.headWorldPos)
         .applyQuaternion(this.invHeadQuat);
       const horiz = Math.hypot(this.lookDirLocal.x, this.lookDirLocal.z) || 1;
-      gazeYaw = THREE.MathUtils.clamp(Math.atan2(this.lookDirLocal.x, this.lookDirLocal.z), -0.38, 0.38);
-      gazePitch = THREE.MathUtils.clamp(Math.atan2(this.lookDirLocal.y, horiz), -0.24, 0.24);
+      gazeYaw = THREE.MathUtils.clamp(Math.atan2(this.lookDirLocal.x, this.lookDirLocal.z), -0.22, 0.22);
+      gazePitch = THREE.MathUtils.clamp(Math.atan2(this.lookDirLocal.y, horiz), -0.06, 0.06);
     }
 
     if (this.capabilities.hasEyeBones && this.leftEye && this.rightEye) {
-      this.eyeEuler.set(-gazePitch * 0.85, gazeYaw * 0.85, 0, 'XYZ');
+      this.eyeEuler.set(-gazePitch * 0.35, gazeYaw * 0.5, 0, 'XYZ');
       this.eyeDeltaQuat.setFromEuler(this.eyeEuler);
       this.leftEye.quaternion.copy(this.leftEyeRestQuat).multiply(this.eyeDeltaQuat);
       this.rightEye.quaternion.copy(this.rightEyeRestQuat).multiply(this.eyeDeltaQuat);
     }
 
     if (this.capabilities.hasEyeLookMorphs) {
-      const lookNormX = THREE.MathUtils.clamp(gazeYaw / 0.38, -1, 1);
-      const lookNormY = THREE.MathUtils.clamp(gazePitch / 0.24, -1, 1);
+      const lookNormX = THREE.MathUtils.clamp(gazeYaw / 0.22, -1, 1);
+      const lookNormY = THREE.MathUtils.clamp(gazePitch / 0.06, -1, 1);
       if (lookNormX > 0.02) {
-        this.targetWeights.eyeLookInRight = lookNormX * 0.45;
-        this.targetWeights.eyeLookOutLeft = lookNormX * 0.45;
+        this.targetWeights.eyeLookInRight = lookNormX * 0.24;
+        this.targetWeights.eyeLookOutLeft = lookNormX * 0.24;
       } else if (lookNormX < -0.02) {
-        this.targetWeights.eyeLookInLeft = -lookNormX * 0.45;
-        this.targetWeights.eyeLookOutRight = -lookNormX * 0.45;
+        this.targetWeights.eyeLookInLeft = -lookNormX * 0.24;
+        this.targetWeights.eyeLookOutRight = -lookNormX * 0.24;
       }
       if (lookNormY > 0.02) {
-        this.targetWeights.eyeLookUpLeft = lookNormY * 0.35;
-        this.targetWeights.eyeLookUpRight = lookNormY * 0.35;
+        this.targetWeights.eyeLookUpLeft = lookNormY * 0.08;
+        this.targetWeights.eyeLookUpRight = lookNormY * 0.08;
       } else if (lookNormY < -0.02) {
-        this.targetWeights.eyeLookDownLeft = -lookNormY * 0.35;
-        this.targetWeights.eyeLookDownRight = -lookNormY * 0.35;
+        this.targetWeights.eyeLookDownLeft = -lookNormY * 0.08;
+        this.targetWeights.eyeLookDownRight = -lookNormY * 0.08;
       }
     }
 

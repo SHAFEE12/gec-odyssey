@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ImpactParticleKind } from './collisionSystem';
+import { simulationLoop } from '../engine/simulationLoop';
 
 const MAX_PUFFS = 64;
 const MAX_SPARKS = 48;
@@ -326,21 +327,33 @@ export const VehicleEffects: React.FC = () => {
   }, [puffTex]);
 
   useFrame((_, delta) => {
+    const enabled = simulationLoop.isSubsystemEnabled('particles');
+    const pm = puffMeshRef.current;
+    const spm = sparkMeshRef.current;
+    const cm = chipMeshRef.current;
+    const sm = skidMeshRef.current;
+
+    if (!enabled) {
+      if (pm) pm.visible = false;
+      if (spm) spm.visible = false;
+      if (cm) cm.visible = false;
+      if (sm) sm.visible = false;
+      simulationLoop.counters.pools.particleActive = 0;
+      simulationLoop.counters.pools.particleCapacity = MAX_PUFFS + MAX_SPARKS + MAX_CHIPS + MAX_SKID_MARKS;
+      return;
+    }
+
     const dt = Math.min(delta, 0.05);
+    let activeTotal = 0;
 
     // 1. Soft billboarded dust/smoke puffs
-    const pm = puffMeshRef.current;
     if (pm) {
       let dirty = false;
+      let anyVisible = false;
       for (let i = 0; i < MAX_PUFFS; i++) {
         const p = puffs[i];
-        if (!p.active) {
-          dummy.position.set(0, -50, 0);
-          dummy.scale.setScalar(0.001);
-          dummy.updateMatrix();
-          pm.setMatrixAt(i, dummy.matrix);
-          continue;
-        }
+        if (!p.active) continue;
+        anyVisible = true;
         dirty = true;
         p.age += dt;
         if (p.age >= p.life) {
@@ -351,6 +364,7 @@ export const VehicleEffects: React.FC = () => {
           pm.setMatrixAt(i, dummy.matrix);
           continue;
         }
+        activeTotal++;
         const damp = Math.exp(-2.8 * dt);
         p.vx *= damp;
         p.vz *= damp;
@@ -371,25 +385,21 @@ export const VehicleEffects: React.FC = () => {
         colorScratch.setRGB(p.r * lum, p.g * lum, p.b * lum);
         pm.setColorAt(i, colorScratch);
       }
-      if (dirty || pm.instanceMatrix.needsUpdate) {
+      pm.visible = anyVisible;
+      if (dirty) {
         pm.instanceMatrix.needsUpdate = true;
         if (pm.instanceColor) pm.instanceColor.needsUpdate = true;
       }
     }
 
     // 2. Velocity-aligned thin spark streaks
-    const spm = sparkMeshRef.current;
     if (spm) {
       let dirty = false;
+      let anyVisible = false;
       for (let i = 0; i < MAX_SPARKS; i++) {
         const s = sparks[i];
-        if (!s.active) {
-          dummy.position.set(0, -50, 0);
-          dummy.scale.setScalar(0.001);
-          dummy.updateMatrix();
-          spm.setMatrixAt(i, dummy.matrix);
-          continue;
-        }
+        if (!s.active) continue;
+        anyVisible = true;
         dirty = true;
         s.age += dt;
         if (s.age >= s.life) {
@@ -400,6 +410,7 @@ export const VehicleEffects: React.FC = () => {
           spm.setMatrixAt(i, dummy.matrix);
           continue;
         }
+        activeTotal++;
         s.vy -= 18 * dt;
         s.x += s.vx * dt;
         s.y += s.vy * dt;
@@ -421,25 +432,21 @@ export const VehicleEffects: React.FC = () => {
         colorScratch.setRGB(s.r * fade, s.g * fade, s.b * fade);
         spm.setColorAt(i, colorScratch);
       }
-      if (dirty || spm.instanceMatrix.needsUpdate) {
+      spm.visible = anyVisible;
+      if (dirty) {
         spm.instanceMatrix.needsUpdate = true;
         if (spm.instanceColor) spm.instanceColor.needsUpdate = true;
       }
     }
 
     // 3. Fine gravel/dirt specks
-    const cm = chipMeshRef.current;
     if (cm) {
       let dirty = false;
+      let anyVisible = false;
       for (let i = 0; i < MAX_CHIPS; i++) {
         const c = chips[i];
-        if (!c.active) {
-          dummy.position.set(0, -50, 0);
-          dummy.scale.setScalar(0.001);
-          dummy.updateMatrix();
-          cm.setMatrixAt(i, dummy.matrix);
-          continue;
-        }
+        if (!c.active) continue;
+        anyVisible = true;
         dirty = true;
         c.age += dt;
         if (c.age >= c.life) {
@@ -450,6 +457,7 @@ export const VehicleEffects: React.FC = () => {
           cm.setMatrixAt(i, dummy.matrix);
           continue;
         }
+        activeTotal++;
         c.vy -= 15 * dt;
         c.x += c.vx * dt;
         c.y += c.vy * dt;
@@ -467,32 +475,35 @@ export const VehicleEffects: React.FC = () => {
         colorScratch.setRGB(c.r, c.g, c.b);
         cm.setColorAt(i, colorScratch);
       }
-      if (dirty || cm.instanceMatrix.needsUpdate) {
+      cm.visible = anyVisible;
+      if (dirty) {
         cm.instanceMatrix.needsUpdate = true;
         if (cm.instanceColor) cm.instanceColor.needsUpdate = true;
       }
     }
 
-    // 4. Tire skid marks
-    const sm = skidMeshRef.current;
+    // 4. Tire skid marks (updated only when skid cursor changes)
     if (sm) {
+      let anySkids = false;
       for (let i = 0; i < MAX_SKID_MARKS; i++) {
         const s = skidMarks[i];
-        if (!s.active) {
-          dummy.position.set(0, -50, 0);
-          dummy.scale.setScalar(0.001);
-          dummy.updateMatrix();
-          sm.setMatrixAt(i, dummy.matrix);
-          continue;
-        }
+        if (!s.active) continue;
+        anySkids = true;
+        activeTotal++;
         dummy.position.set(s.x, s.y, s.z);
         dummy.rotation.set(-Math.PI / 2, 0, -s.yaw);
         dummy.scale.set(s.width, s.length, 1);
         dummy.updateMatrix();
         sm.setMatrixAt(i, dummy.matrix);
       }
-      sm.instanceMatrix.needsUpdate = true;
+      sm.visible = anySkids;
+      if (anySkids) {
+        sm.instanceMatrix.needsUpdate = true;
+      }
     }
+
+    simulationLoop.counters.pools.particleActive = activeTotal;
+    simulationLoop.counters.pools.particleCapacity = MAX_PUFFS + MAX_SPARKS + MAX_CHIPS + MAX_SKID_MARKS;
   });
 
   return (

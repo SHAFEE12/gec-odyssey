@@ -218,6 +218,7 @@ export const HUD: React.FC = () => {
   const showControls = useGameStore((s) => s.showControls);
   const fps = useGameStore((s) => s.fps);
   const activeInteractable = useGameStore((s) => s.activeInteractable);
+  const secondaryInteractable = useGameStore((s) => s.secondaryInteractable);
   const interactionToast = useGameStore((s) => s.interactionToast);
   const currentInterior = useGameStore((s) => s.currentInterior);
   const playerMode = useGameStore((s) => s.playerMode);
@@ -296,11 +297,36 @@ export const HUD: React.FC = () => {
       {/* Minimal Center Reticle */}
       <div className="reticle" />
 
-      {/* Unified Contextual Prompt */}
-      {activeInteractable && (
-        <div className="interact-prompt">
-          <span className="interact-key">E</span>
-          <span>{activeInteractable.prompt}</span>
+      {/* Unified Contextual Prompt(s): Primary [E] and optional Secondary [R] */}
+      {(activeInteractable || secondaryInteractable) && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 92,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+            pointerEvents: 'none',
+            zIndex: 20,
+          }}
+        >
+          {activeInteractable && (
+            <div className="interact-prompt" style={{ position: 'static', transform: 'none' }}>
+              <span className="interact-key">E</span>
+              <span>{activeInteractable.prompt}</span>
+            </div>
+          )}
+          {secondaryInteractable && (
+            <div className="interact-prompt" style={{ position: 'static', transform: 'none' }}>
+              <span className="interact-key">
+                {secondaryInteractable.id === 'companion_sana_board_now' ? 'G' : 'R'}
+              </span>
+              <span>{secondaryInteractable.prompt}</span>
+            </div>
+          )}
         </div>
       )}
 

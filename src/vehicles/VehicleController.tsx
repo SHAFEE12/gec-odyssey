@@ -36,11 +36,25 @@ import {
 import { CollisionTargetKind, evaluateVehicleCollision } from './collisionSystem';
 import { emitTireMark, emitVehicleParticles } from './VehicleEffects';
 import { liveRaceRuntime, useRaceStore } from '../racing/raceStore';
+import { worldSpatialGrid } from '../engine/spatialHashGrid';
 import { evaluatePondVehicleState } from '../world/pondPhysics';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { getStoryCharacter } from '../story/characterRegistry';
 import { useStoryStore } from '../story/storyStore';
+import { liveSanaTransform, useSanaCompanionStore } from '../companion/sanaCompanionStore';
+import { findSafeCompanionSpawn, GIRLS_HOSTEL_FRONT_POS } from '../companion/sanaNavigation';
+import {
+  CompanionRoadWaypoint,
+  computeCompanionVehicleControl,
+  findCompanionRoadPath,
+  findNearestRoadNode,
+  COMPANION_ROAD_GRAPH,
+  recordConvoyBreadcrumb,
+} from '../companion/sanaVehicleFollow';
+import { NpcObstacle } from '../npc/npcSteering';
+import { liveNpcPositions } from '../npc/npcState';
+import { liveTrafficPositions } from './trafficRoutes';
 import { ParkedVehicleSpec } from './vehicleTypes';
 
 interface VehicleControllerProps {
@@ -111,12 +125,23 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const showInteractionToast = useGameStore((s) => s.showInteractionToast);
 
   const isDriven = activeVehicleId === spec.instanceId;
+  const mpMode = useMultiplayerStore((s) => s.mode);
+  const companionState = useSanaCompanionStore((s) => s.state);
+  const companionVehicleId = useSanaCompanionStore((s) => s.targetVehicleId);
+  const isCompanionDriven =
+    mpMode === 'solo' &&
+    companionState === 'driving_separate' &&
+    companionVehicleId === spec.instanceId &&
+    !isDriven &&
+    config.kind === 'motorcycle';
+  const hasDriver = isDriven || isCompanionDriven;
   const isTwoWheel = config.kind === 'motorcycle' || config.kind === 'bicycle';
   const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
   const sanaPassengerVehicleId = useStoryStore((s) => s.sanaPassengerVehicleId);
   const sanaDef = getStoryCharacter('char_sana');
   const storyPassenger =
     sanaPassengerVehicleId === spec.instanceId &&
+    !isCompanionDriven &&
     sanaDef.modelUrl &&
     (config.kind === 'motorcycle' || config.kind === 'car')
       ? { modelUrl: sanaDef.modelUrl, scale: sanaDef.scale }
@@ -148,6 +173,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
   const wheelSuspYRef = useRef([0, 0, 0, 0]);
   const groundPitchRef = useRef(0);
   const groundRollRef = useRef(0);
+  const companionRoadPathRef = useRef<CompanionRoadWaypoint[]>([]);
+  const companionRepathTimerRef = useRef(0);
+  const companionConvoyActiveRef = useRef(false);
+  const companionObstaclesRef = useRef<NpcObstacle[]>([]);
 
   const quatScratch = useRef(new THREE.Quaternion());
   const yAxis = useRef(new THREE.Vector3(0, 1, 0));
@@ -220,6 +249,55 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         if (config.kind === 'bicycle') audioManager.playBell();
         else audioManager.playHorn();
         if (isMp) multiplayerManager.sendVehicleHorn(spec.instanceId);
+        return;
+      }
+      if (e.code === 'KeyG' && !isMp && (config.kind === 'motorcycle' || config.kind === 'car')) {
+        const storyNow = useStoryStore.getState();
+        const compNow = useSanaCompanionStore.getState();
+        const isUnlocked =
+          compNow.unlocked || storyNow.completedChapters.includes('ch1_unknown_call');
+        if (
+          isUnlocked &&
+          storyNow.sanaPassengerVehicleId !== spec.instanceId &&
+          compNow.state !== 'inactive' &&
+          compNow.state !== 'boarding'
+        ) {
+          const rbNow = rbRef.current;
+          const posNow = rbNow?.translation();
+          const speedAbs = Math.abs(dynStateRef.current.speed);
+          if (speedAbs > SAFE_EXIT_MAX_SPEED_MS) {
+            showInteractionToast('Ride with me', 'Stop the vehicle first so Sana can board.');
+            return;
+          }
+          if (posNow) {
+            const yawNow = dynStateRef.current.yaw;
+            const dSana = Math.hypot(liveSanaTransform.x - posNow.x, liveSanaTransform.z - posNow.z);
+            if (dSana <= 30) {
+              if (compNow.state === 'sitting') compNow.commandStandFromSeat();
+              if (compNow.state === 'driving_separate') {
+                const safeOff = findSafeCompanionSpawn({
+                  anchorX: liveSanaTransform.x,
+                  anchorY: 0.04,
+                  anchorZ: liveSanaTransform.z,
+                  anchorYaw: yawNow,
+                  playerX: posNow.x,
+                  playerZ: posNow.z,
+                  sideDist: 1.35,
+                });
+                compNow.parkAndDismountSeparateVehicle(safeOff, yawNow);
+              }
+              const rightX = Math.cos(yawNow);
+              const rightZ = -Math.sin(yawNow);
+              const side = config.kind === 'car' ? 1.25 : 0.8;
+              audioManager.playInteract();
+              compNow.commandBoardVehicle(spec.instanceId, [
+                posNow.x + rightX * side,
+                0.04,
+                posNow.z + rightZ * side,
+              ]);
+            }
+          }
+        }
         return;
       }
       if (e.code !== 'KeyE') return;
@@ -306,12 +384,74 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         isWet: false,
       });
       audioManager.playInteract();
+
+      // Transition Sana off passenger seat cleanly to collision-checked ground position beside stopped vehicle
+      const storyState = useStoryStore.getState();
+      const compStore = useSanaCompanionStore.getState();
+      if (
+        storyState.sanaPassengerVehicleId === spec.instanceId &&
+        (storyState.campaignMode === 'free_roam' ||
+          storyState.completedChapters.includes('ch1_unknown_call') ||
+          compStore.unlocked)
+      ) {
+        const extraObs = Object.entries(liveVehiclePositions)
+          .filter(([id]) => id !== spec.instanceId)
+          .map(([, vp]) => ({ x: vp.x, z: vp.z, radius: 1.4 }));
+        const safeSanaPos = findSafeCompanionSpawn({
+          anchorX: pos.x,
+          anchorY: Math.max(0.04, pos.y - config.halfExtents[1] + 0.04),
+          anchorZ: pos.z,
+          anchorYaw: yaw,
+          playerX: chosenX,
+          playerZ: chosenZ,
+          sideDist: config.kind === 'car' ? 1.9 : 1.35,
+          extraObstacles: extraObs,
+        });
+        compStore.dismountPassenger(safeSanaPos, yaw);
+      }
+
       exitVehicle([chosenX, Math.max(pos.y + 0.85, 1.4), chosenZ]);
     };
 
     window.addEventListener('keydown', handleDismountAttempt);
     return () => window.removeEventListener('keydown', handleDismountAttempt);
   }, [isDriven, spec.instanceId, config.name, config.kind, exitVehicle, showInteractionToast, world]);
+
+  // Auto-board Sana when Saleem mounts a stopped 2+ seat vehicle nearby in solo free-roam
+  useEffect(() => {
+    if (!isDriven) return;
+    if (useMultiplayerStore.getState().mode !== 'solo') return;
+    if (config.kind !== 'motorcycle' && config.kind !== 'car') return;
+    const story = useStoryStore.getState();
+    const comp = useSanaCompanionStore.getState();
+    if (story.campaignMode !== 'free_roam') return;
+    if (!comp.unlocked && !story.completedChapters.includes('ch1_unknown_call')) return;
+    if (
+      comp.state === 'driving_separate' &&
+      comp.targetVehicleId === spec.instanceId
+    ) {
+      comp.completeBoarding(spec.instanceId);
+      return;
+    }
+    if (
+      (comp.state === 'following' ||
+        comp.state === 'boarding' ||
+        comp.state === 'sitting' ||
+        comp.state === 'approaching_seat') &&
+      liveSanaTransform.visibleOnFoot
+    ) {
+      const vp = liveVehiclePositions[spec.instanceId];
+      const vx = vp?.x ?? spec.spawnPos[0];
+      const vz = vp?.z ?? spec.spawnPos[2];
+      const vyaw = vp?.yaw ?? spec.spawnYaw;
+      if (Math.hypot(liveSanaTransform.x - vx, liveSanaTransform.z - vz) <= 28) {
+        const rightX = Math.cos(vyaw);
+        const rightZ = -Math.sin(vyaw);
+        const side = config.kind === 'car' ? 1.25 : 0.80;
+        comp.commandBoardVehicle(spec.instanceId, [vx + rightX * side, 0.04, vz + rightZ * side]);
+      }
+    }
+  }, [isDriven, spec.instanceId, spec.spawnPos, spec.spawnYaw, config.kind]);
 
   // Sync initial multiplayer position when taking driver seat
   useEffect(() => {
@@ -337,6 +477,13 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     if (useMultiplayerStore.getState().mode === 'multiplayer') {
       multiplayerManager.sendVehicleResetRequest(spec.instanceId);
     }
+    useSanaCompanionStore
+      .getState()
+      .handleVehicleLostOrReset(
+        spec.instanceId,
+        [spec.spawnPos[0] + 1.6, Math.max(0.04, spec.spawnPos[1] - 0.5), spec.spawnPos[2]],
+        spec.spawnYaw
+      );
     rb.setTranslation(
       { x: spec.spawnPos[0], y: spec.spawnPos[1] + 0.35, z: spec.spawnPos[2] },
       true
@@ -471,6 +618,14 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           surfaceNoiseFreqHz: 420,
           isWet: false,
         });
+        if (useStoryStore.getState().sanaPassengerVehicleId === spec.instanceId) {
+          useSanaCompanionStore
+            .getState()
+            .dismountPassenger(
+              [exitX, Math.max(0.04, pos.y - config.halfExtents[1] + 0.04), exitZ],
+              fallYaw
+            );
+        }
         exitVehicle([exitX, Math.max(pos.y + 0.85, 1.4), exitZ]);
         showInteractionToast(
           'Heavy Fall',
@@ -587,8 +742,17 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       z: pos.z,
       yaw: dyn.yaw,
     };
+    worldSpatialGrid.upsert(
+      spec.instanceId,
+      'vehicle',
+      pos.x,
+      pos.y,
+      pos.z,
+      config.kind === 'car' ? 2.1 : 1.0
+    );
 
-    if (!isDriven || phase !== 'playing') {
+    if (!hasDriver || phase !== 'playing') {
+      companionConvoyActiveRef.current = false;
       if (isDriven && phase !== 'playing') {
         audioManager.updateVehicleAudio({
           active: false,
@@ -606,20 +770,28 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           isWet: false,
         });
       }
-      // Distance-based visual culling & hysteresis lazy GLB unloading
+      // Put settled parked rigid bodies to sleep so Rapier broadphase skips idle checks
+      if (
+        Math.abs(vel.x) < 0.03 &&
+        Math.abs(vel.y) < 0.05 &&
+        Math.abs(vel.z) < 0.03 &&
+        !rb.isSleeping()
+      ) {
+        rb.sleep();
+      }
+      // Distance-based visual culling & one-time latched GLB mount (never unmounts/remounts)
       const dist = Math.hypot(livePlayerTransform.x - pos.x, livePlayerTransform.z - pos.z);
       if (visualGroupRef.current) {
-        visualGroupRef.current.visible = dist < (lowMemoryMode ? 34 : 50);
+        visualGroupRef.current.visible = dist < (lowMemoryMode ? 42 : 70);
       }
-      glbCheckTimerRef.current += dt;
-      if (glbCheckTimerRef.current >= 0.5) {
-        glbCheckTimerRef.current = 0;
-        const enterR = lowMemoryMode ? 36 : 62;
-        const exitR = lowMemoryMode ? 48 : 78;
-        if (!withinGlbLoadRadius && dist <= enterR) {
-          setWithinGlbLoadRadius(true);
-        } else if (withinGlbLoadRadius && dist > exitR) {
-          setWithinGlbLoadRadius(false);
+      if (!withinGlbLoadRadius) {
+        glbCheckTimerRef.current += dt;
+        if (glbCheckTimerRef.current >= 0.4) {
+          glbCheckTimerRef.current = 0;
+          const enterR = lowMemoryMode ? 38 : 64;
+          if (dist <= enterR) {
+            setWithinGlbLoadRadius(true);
+          }
         }
       }
       // Settle tilt gently once parked; zero raycasts for parked vehicles
@@ -646,10 +818,211 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     if (visualGroupRef.current && !visualGroupRef.current.visible) {
       visualGroupRef.current.visible = true;
     }
+    if (rb.isSleeping()) {
+      rb.wakeUp();
+    }
 
-    const input = isMapOpen || liveRaceRuntime.freezePlayerVehicle
-      ? { forward: false, backward: false, left: false, right: false, jump: false }
-      : inputManager.getKeys();
+    const onPhoneCall = useStoryStore.getState().activeDialogue?.source === 'phone';
+    let input =
+      isMapOpen || liveRaceRuntime.freezePlayerVehicle || onPhoneCall
+        ? { forward: false, backward: false, left: false, right: false, jump: false }
+        : inputManager.getKeys();
+    let companionSteerOverride: number | null = null;
+
+    if (isDriven) {
+      recordConvoyBreadcrumb(pos.x, pos.z, dyn.speed);
+
+      // Girls Hostel drop-off arrival while riding together on the same bike/car
+      const storyStateNow = useStoryStore.getState();
+      const compNow = useSanaCompanionStore.getState();
+      if (
+        compNow.dropOffHostelActive &&
+        storyStateNow.sanaPassengerVehicleId === spec.instanceId &&
+        Math.hypot(pos.x - GIRLS_HOSTEL_FRONT_POS[0], pos.z - GIRLS_HOSTEL_FRONT_POS[2]) <= 11.5 &&
+        Math.abs(dyn.speed) <= 1.8
+      ) {
+        const extraObs = Object.entries(liveVehiclePositions)
+          .filter(([id]) => id !== spec.instanceId)
+          .map(([, vp]) => ({ x: vp.x, z: vp.z, radius: 1.4 }));
+        const safeSanaPos = findSafeCompanionSpawn({
+          anchorX: pos.x,
+          anchorY: Math.max(0.04, pos.y - config.halfExtents[1] + 0.04),
+          anchorZ: pos.z,
+          anchorYaw: dyn.yaw,
+          sideDist: config.kind === 'car' ? 1.85 : 1.3,
+          extraObstacles: extraObs,
+        });
+        compNow.dismountPassenger(safeSanaPos, dyn.yaw);
+        compNow.beginHostelEntry();
+      }
+    }
+
+    if (isCompanionDriven) {
+      const gs = useGameStore.getState();
+      const compNow = useSanaCompanionStore.getState();
+      const playerDriving = gs.playerMode === 'DRIVING';
+      const pX = playerDriving ? liveVehicleTransform.x : livePlayerTransform.x;
+      const pZ = playerDriving ? liveVehicleTransform.z : livePlayerTransform.z;
+      const pYaw = playerDriving ? liveVehicleTransform.yaw : livePlayerTransform.yaw;
+      const pSpeed = playerDriving ? liveVehicleTransform.speedMs : 0;
+
+      if (playerDriving) {
+        recordConvoyBreadcrumb(pX, pZ, pSpeed);
+        if (Math.abs(pSpeed) > 1.5 || Math.hypot(pX - pos.x, pZ - pos.z) > 14) {
+          companionConvoyActiveRef.current = true;
+        }
+      }
+
+      // Escorting to Girls Hostel in separate bike -> park neatly on arrival at Girls Hostel walkway
+      if (compNow.dropOffHostelActive) {
+        const dPlayerHostel = Math.hypot(
+          pX - GIRLS_HOSTEL_FRONT_POS[0],
+          pZ - GIRLS_HOSTEL_FRONT_POS[2]
+        );
+        const dBikeHostel = Math.hypot(
+          pos.x - GIRLS_HOSTEL_FRONT_POS[0],
+          pos.z - GIRLS_HOSTEL_FRONT_POS[2]
+        );
+        if (dPlayerHostel <= 13.5 && dBikeHostel <= 16.0) {
+          rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
+          resetDynamicState(dyn.yaw);
+          const safeSanaPos = findSafeCompanionSpawn({
+            anchorX: pos.x,
+            anchorY: Math.max(0.04, pos.y - config.halfExtents[1] + 0.04),
+            anchorZ: pos.z,
+            anchorYaw: dyn.yaw,
+            playerX: pX,
+            playerZ: pZ,
+            sideDist: 1.35,
+          });
+          compNow.parkAndDismountSeparateVehicle(safeSanaPos, dyn.yaw);
+          compNow.beginHostelEntry();
+          return;
+        }
+      }
+
+      const distToPlayer = Math.hypot(pX - pos.x, pZ - pos.z);
+      // Recover onto a nearby drivable road behind Saleem ONLY if stalled/stranded > 105m away
+      if (distToPlayer > 105 && (Math.abs(dyn.speed) < 1.6 || distToPlayer > 175)) {
+        const behindX = pX - Math.sin(pYaw) * 32;
+        const behindZ = pZ - Math.cos(pYaw) * 32;
+        const nodeId = findNearestRoadNode(behindX, behindZ);
+        const rn = nodeId ? COMPANION_ROAD_GRAPH[nodeId] : null;
+        const recX = rn ? (rn.x + behindX) * 0.5 : behindX;
+        const recZ = rn ? (rn.z + behindZ) * 0.5 : behindZ;
+        const safeRec = findSafeCompanionSpawn({
+          anchorX: recX,
+          anchorY: 0.68,
+          anchorZ: recZ,
+          anchorYaw: pYaw,
+          playerX: pX,
+          playerZ: pZ,
+          sideDist: 2.0,
+        });
+        const faceYaw = Math.atan2(pX - safeRec[0], pZ - safeRec[2]);
+        rb.setTranslation({ x: safeRec[0], y: 0.72, z: safeRec[2] }, true);
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        resetDynamicState(faceYaw);
+        dyn.speed = Math.min(20, Math.max(8, Math.abs(pSpeed)));
+        quatScratch.current.setFromAxisAngle(yAxis.current, faceYaw);
+        rb.setRotation(quatScratch.current, true);
+        companionRoadPathRef.current = findCompanionRoadPath(safeRec[0], safeRec[2], pX, pZ);
+        return;
+      }
+
+      const followGoalX = compNow.dropOffHostelActive && distToPlayer > 28
+        ? GIRLS_HOSTEL_FRONT_POS[0]
+        : pX - Math.sin(pYaw) * 6.5 + Math.cos(pYaw) * 1.4;
+      const followGoalZ = compNow.dropOffHostelActive && distToPlayer > 28
+        ? GIRLS_HOSTEL_FRONT_POS[2]
+        : pZ - Math.cos(pYaw) * 6.5 - Math.sin(pYaw) * 1.4;
+
+      companionRepathTimerRef.current += dt;
+      if (companionRoadPathRef.current.length === 0 || companionRepathTimerRef.current >= 0.35) {
+        companionRepathTimerRef.current = 0;
+        companionRoadPathRef.current = findCompanionRoadPath(pos.x, pos.z, followGoalX, followGoalZ);
+      }
+      const vehFwdX = Math.sin(dyn.yaw);
+      const vehFwdZ = Math.cos(dyn.yaw);
+      while (companionRoadPathRef.current.length > 1) {
+        const w0 = companionRoadPathRef.current[0];
+        const dxW = w0.x - pos.x;
+        const dzW = w0.z - pos.z;
+        const distW = Math.hypot(dxW, dzW);
+        const dotFwd = dxW * vehFwdX + dzW * vehFwdZ;
+        if (distW < 6.2 || (dotFwd < -1.2 && distW < 18.0)) {
+          companionRoadPathRef.current.shift();
+        } else {
+          break;
+        }
+      }
+
+      const cObs = companionObstaclesRef.current;
+      cObs.length = 0;
+      cObs.push({ x: pX, z: pZ, radius: playerDriving ? 1.5 : 0.65, kind: 'player' });
+      for (const tr of Object.values(liveTrafficPositions)) {
+        if (Math.hypot(tr.x - pos.x, tr.z - pos.z) < 22) {
+          cObs.push({ x: tr.x, z: tr.z, radius: tr.kind === 'car' ? 1.5 : 0.85, kind: 'vehicle_moving' });
+        }
+      }
+      for (const [vid, vp] of Object.entries(liveVehiclePositions)) {
+        if (vid === spec.instanceId) continue;
+        if (Math.hypot(vp.x - pos.x, vp.z - pos.z) < 20) {
+          cObs.push({ x: vp.x, z: vp.z, radius: 1.4, kind: 'vehicle_parked' });
+        }
+      }
+      for (const np of Object.values(liveNpcPositions)) {
+        if (Math.hypot(np.x - pos.x, np.z - pos.z) < 16) {
+          cObs.push({ x: np.x, z: np.z, radius: 0.55, kind: 'npc' });
+        }
+      }
+
+      const ctrl = computeCompanionVehicleControl({
+        vehX: pos.x,
+        vehZ: pos.z,
+        vehYaw: dyn.yaw,
+        vehSpeedMs: dyn.speed,
+        playerX: pX,
+        playerZ: pZ,
+        playerYaw: pYaw,
+        playerSpeedMs: pSpeed,
+        playerIsDriving: playerDriving,
+        waypoints: companionRoadPathRef.current,
+        obstacles: cObs,
+      });
+
+      if (ctrl.shouldParkAndDismount && companionConvoyActiveRef.current) {
+        companionConvoyActiveRef.current = false;
+        rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
+        resetDynamicState(dyn.yaw);
+        const safeSanaPos = findSafeCompanionSpawn({
+          anchorX: pos.x,
+          anchorY: Math.max(0.04, pos.y - config.halfExtents[1] + 0.04),
+          anchorZ: pos.z,
+          anchorYaw: dyn.yaw,
+          playerX: pX,
+          playerZ: pZ,
+          sideDist: 1.35,
+        });
+        useSanaCompanionStore.getState().parkAndDismountSeparateVehicle(safeSanaPos, dyn.yaw);
+        return;
+      }
+
+      if (!playerDriving && !companionConvoyActiveRef.current && distToPlayer < 16) {
+        // Stay mounted & idling cleanly while Saleem walks to his own vehicle
+        input = { forward: false, backward: false, left: false, right: false, jump: true };
+        companionSteerOverride = 0;
+      } else {
+        input = {
+          forward: ctrl.forward,
+          backward: ctrl.backward,
+          left: false,
+          right: false,
+          jump: ctrl.handbrake,
+        };
+        companionSteerOverride = ctrl.steerInput;
+      }
+    }
 
     // Snap player vehicle cleanly onto the starting grid when a competitive race begins
     if (liveRaceRuntime.pendingPlayerGridPos) {
@@ -702,7 +1075,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
     prevSpeedRef.current = actualFwdSpeed;
 
     // Pure modular vehicle dynamics step (disabled/crashing state cuts drive power automatically)
-    const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerInput = companionSteerOverride ?? (input.left ? 1 : 0) - (input.right ? 1 : 0);
     stepVehicleDynamics(config, dyn, {
       forward: input.forward,
       backward: input.backward,
@@ -880,24 +1253,33 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       groundRollRef.current = 0;
     }
 
-    // Export mutable live transform for camera, player mirror & minimap
-    liveVehicleTransform.active = true;
-    liveVehicleTransform.id = spec.instanceId;
-    liveVehicleTransform.x = pos.x;
-    liveVehicleTransform.y = pos.y;
-    liveVehicleTransform.z = pos.z;
-    liveVehicleTransform.yaw = dyn.yaw;
-    liveVehicleTransform.speedMs = dyn.speed;
-    liveVehicleTransform.lateralSpeedMs = dyn.lateralSpeed;
-    liveVehicleTransform.maxSpeedMs = config.maxSpeedMs;
-    liveVehicleTransform.leanAngle = dyn.leanAngle;
-    liveVehicleTransform.bodyRollAngle = dyn.bodyRollAngle;
-    liveVehicleTransform.weightTransfer = dyn.weightTransfer;
-    liveVehicleTransform.steerAngle = dyn.steerAngle;
-    liveVehicleTransform.isBraking = dyn.isBraking;
-    liveVehicleTransform.kind = config.kind;
-    liveVehicleTransform.cockpitOffset = config.cockpitOffset ?? [0, 0.72, 0.12];
-    liveVehicleTransform.bumperOffset = config.bumperOffset ?? [0, 0.52, 1.38];
+    // Export mutable live transform for camera, player mirror & minimap (player driver only)
+    if (isDriven) {
+      liveVehicleTransform.active = true;
+      liveVehicleTransform.id = spec.instanceId;
+      liveVehicleTransform.x = pos.x;
+      liveVehicleTransform.y = pos.y;
+      liveVehicleTransform.z = pos.z;
+      liveVehicleTransform.yaw = dyn.yaw;
+      liveVehicleTransform.speedMs = dyn.speed;
+      liveVehicleTransform.lateralSpeedMs = dyn.lateralSpeed;
+      liveVehicleTransform.maxSpeedMs = config.maxSpeedMs;
+      liveVehicleTransform.leanAngle = dyn.leanAngle;
+      liveVehicleTransform.bodyRollAngle = dyn.bodyRollAngle;
+      liveVehicleTransform.weightTransfer = dyn.weightTransfer;
+      liveVehicleTransform.steerAngle = dyn.steerAngle;
+      liveVehicleTransform.isBraking = dyn.isBraking;
+      liveVehicleTransform.kind = config.kind;
+      liveVehicleTransform.cockpitOffset = config.cockpitOffset ?? [0, 0.72, 0.12];
+      liveVehicleTransform.bumperOffset = config.bumperOffset ?? [0, 0.52, 1.38];
+    } else if (isCompanionDriven) {
+      liveSanaTransform.x = pos.x;
+      liveSanaTransform.y = pos.y;
+      liveSanaTransform.z = pos.z;
+      liveSanaTransform.yaw = dyn.yaw;
+      liveSanaTransform.speedMs = dyn.speed;
+      liveSanaTransform.state = 'driving_separate';
+    }
 
     // Zero-allocation live motion sample for rider state machine & IK
     const motion = liveVehicleMotionById[spec.instanceId];
@@ -994,22 +1376,24 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       reverseLightMatRef.current.emissiveIntensity = dyn.isReversing ? 1.8 : 0.0;
     }
 
-    // Synthesized vehicle + surface + tire-skid + bicycle drivetrain audio
-    audioManager.updateVehicleAudio({
-      active: true,
-      kind: config.kind,
-      performanceTier: config.performanceTier,
-      gear: dyn.currentGear,
-      speedMs: dyn.speed,
-      rpmNorm: dyn.engineRpmNorm,
-      throttleLoad: dyn.throttleLoad,
-      isBraking: dyn.isBraking,
-      isPedaling: dyn.isPedaling,
-      isDrifting: dyn.isDrifting,
-      surfaceNoiseGain: surf.noiseGain,
-      surfaceNoiseFreqHz: surf.noiseFreqHz,
-      isWet: surf.isWet,
-    });
+    // Synthesized vehicle + surface + tire-skid + bicycle drivetrain audio (player driver only)
+    if (isDriven) {
+      audioManager.updateVehicleAudio({
+        active: true,
+        kind: config.kind,
+        performanceTier: config.performanceTier,
+        gear: dyn.currentGear,
+        speedMs: dyn.speed,
+        rpmNorm: dyn.engineRpmNorm,
+        throttleLoad: dyn.throttleLoad,
+        isBraking: dyn.isBraking,
+        isPedaling: dyn.isPedaling,
+        isDrifting: dyn.isDrifting,
+        surfaceNoiseGain: surf.noiseGain,
+        surfaceNoiseFreqHz: surf.noiseFreqHz,
+        isWet: surf.isWet,
+      });
+    }
 
     // Send 20 Hz validated driver telemetry in multiplayer mode
     if (useMultiplayerStore.getState().mode === 'multiplayer') {
@@ -1032,35 +1416,38 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       });
     }
 
-    // Throttled 10 Hz HUD telemetry (zero per-frame React state updates)
-    telemetryTimerRef.current += dt;
-    if (telemetryTimerRef.current >= 0.1) {
-      telemetryTimerRef.current = 0;
-      updateVehicleTelemetry({
-        vehicleId: spec.instanceId,
-        vehicleName: config.name,
-        vehicleKind: config.kind,
-        speedKmh: msToKmh(dyn.speed),
-        condition: Math.round(dyn.condition),
-        isBraking: dyn.isBraking,
-        isReversing: dyn.isReversing,
-        isDrifting: dyn.isDrifting,
-        isDisabled: dyn.disabledTimer > 0,
-        driveState: dyn.driveState,
-        gear: dyn.currentGear,
-        rpmNorm: dyn.engineRpmNorm,
-        surfaceLabel: dyn.surfaceLabel,
-        isWet: dyn.isWet,
-        canDismount: Math.abs(dyn.speed) <= SAFE_EXIT_MAX_SPEED_MS,
-      });
+    // Throttled 10 Hz HUD telemetry (player driver only, zero per-frame React state updates)
+    if (isDriven) {
+      telemetryTimerRef.current += dt;
+      if (telemetryTimerRef.current >= 0.1) {
+        telemetryTimerRef.current = 0;
+        updateVehicleTelemetry({
+          vehicleId: spec.instanceId,
+          vehicleName: config.name,
+          vehicleKind: config.kind,
+          speedKmh: msToKmh(dyn.speed),
+          condition: Math.round(dyn.condition),
+          isBraking: dyn.isBraking,
+          isReversing: dyn.isReversing,
+          isDrifting: dyn.isDrifting,
+          isDisabled: dyn.disabledTimer > 0,
+          driveState: dyn.driveState,
+          gear: dyn.currentGear,
+          rpmNorm: dyn.engineRpmNorm,
+          surfaceLabel: dyn.surfaceLabel,
+          isWet: dyn.isWet,
+          canDismount: Math.abs(dyn.speed) <= SAFE_EXIT_MAX_SPEED_MS,
+        });
+      }
     }
   });
 
   const renderFallback = () => {
     const assetKey = spec.assetId ?? config.assetId;
     const assetEntry = getCampusAsset(assetKey);
+    const glbUrl = assetEntry?.optimizedUrl ?? assetEntry?.modelUrl;
     const allowGlb =
-      Boolean(assetEntry?.modelUrl) &&
+      Boolean(glbUrl) &&
       useHighDetailVehicleGlb &&
       (isDriven || withinGlbLoadRadius);
 
@@ -1080,10 +1467,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           rightLegRef={rightLegRef}
         />
       );
-      if (allowGlb && assetEntry?.modelUrl) {
+      if (allowGlb && glbUrl) {
         return (
           <BicycleGltfView
-            url={assetEntry.modelUrl}
+            url={glbUrl}
             fallback={bikeFallback}
             tiltGroupRef={tiltGroupRef}
             steerPivotRef={steerPivotRef}
@@ -1092,8 +1479,8 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             pedalCrankRef={pedalCrankRef}
             isDriven={isDriven}
             hideRider={isDriven && vehicleCameraMode === 'rider'}
-            scale={assetEntry.transform.scale?.[0] ?? 0.0102}
-            yOffset={assetEntry.transform.position[1]}
+            scale={assetEntry!.transform.scale?.[0] ?? 0.0102}
+            yOffset={assetEntry!.transform.position[1]}
             vehicleInstanceId={spec.instanceId}
           />
         );
@@ -1122,10 +1509,10 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
           tiltGroupRef={tiltGroupRef}
         />
       );
-      if (allowGlb && assetEntry?.modelUrl) {
+      if (allowGlb && glbUrl) {
         return (
           <CarGltfView
-            url={assetEntry.modelUrl}
+            url={glbUrl}
             fallback={carFallback}
             tiltGroupRef={tiltGroupRef}
             flWheelPivotRef={flWheelPivotRef}
@@ -1141,8 +1528,8 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
             isDriven={isDriven}
             hideDriver={isDriven && (vehicleCameraMode === 'cockpit' || vehicleCameraMode === 'bumper')}
             isBraking={dynStateRef.current.isBraking}
-            scale={assetEntry.transform.scale?.[0] ?? 0.95}
-            yOffset={assetEntry.transform.position[1]}
+            scale={assetEntry!.transform.scale?.[0] ?? 0.95}
+            yOffset={assetEntry!.transform.position[1]}
             passenger={storyPassenger}
             vehicleInstanceId={spec.instanceId}
           />
@@ -1164,19 +1551,22 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
         brakeLightMatRef={brakeLightMatRef}
       />
     );
-    if (allowGlb && assetEntry?.modelUrl) {
+    if (allowGlb && glbUrl) {
       return (
         <MotorcycleGltfView
-          url={assetEntry.modelUrl}
+          url={glbUrl}
           fallback={motoFallback}
           tiltGroupRef={tiltGroupRef}
           steerPivotRef={steerPivotRef}
           frontWheelRef={frontWheelRef}
           rearWheelRef={rearWheelRef}
           isDriven={isDriven}
+          animateWheels={hasDriver}
+          showRider={isCompanionDriven || (isDriven && vehicleCameraMode !== 'rider')}
+          riderAvatarUrlOverride={isCompanionDriven ? (sanaDef.modelUrl ?? undefined) : undefined}
           hideRider={isDriven && vehicleCameraMode === 'rider'}
-          scale={assetEntry.transform.scale?.[0] ?? 0.94}
-          yOffset={assetEntry.transform.position[1]}
+          scale={assetEntry!.transform.scale?.[0] ?? 0.94}
+          yOffset={assetEntry!.transform.position[1]}
           passenger={storyPassenger}
           vehicleInstanceId={spec.instanceId}
         />
@@ -1196,7 +1586,7 @@ export const VehicleController: React.FC<VehicleControllerProps> = ({ spec }) =>
       friction={0}
       linearDamping={0.05}
       onCollisionEnter={handleCollisionEnter}
-      ccd
+      ccd={hasDriver}
     >
       <CuboidCollider args={config.halfExtents} friction={0} />
       <group ref={visualGroupRef}>{renderFallback()}</group>

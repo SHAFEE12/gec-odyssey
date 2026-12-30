@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { simulationLoop } from '../engine/simulationLoop';
 
 export interface PbrTextureSet {
   map: THREE.Texture;
@@ -11,8 +12,48 @@ class AssetManager {
   private basePbrTextures = new Map<string, THREE.Texture>();
   private pbrTextures = new Map<string, THREE.Texture>();
   private pbrSets = new Map<string, PbrTextureSet>();
+  private externalRefCounts = new Map<string, number>();
+  private maxAnisotropy = 8;
   private textureLoader =
     typeof THREE.TextureLoader === 'function' ? new THREE.TextureLoader() : null;
+
+  public setMaxAnisotropy(maxAnisotropy: number): void {
+    this.maxAnisotropy = Math.max(1, Math.min(16, maxAnisotropy));
+  }
+
+  public retainExternalAsset(id: string): number {
+    const next = (this.externalRefCounts.get(id) ?? 0) + 1;
+    this.externalRefCounts.set(id, next);
+    return next;
+  }
+
+  public releaseExternalAsset(id: string): number {
+    const prev = this.externalRefCounts.get(id) ?? 0;
+    const next = Math.max(0, prev - 1);
+    if (next === 0) {
+      this.externalRefCounts.delete(id);
+    } else {
+      this.externalRefCounts.set(id, next);
+    }
+    return next;
+  }
+
+  public getExternalRefCount(id: string): number {
+    return this.externalRefCounts.get(id) ?? 0;
+  }
+
+  public getCacheCounts(): { canvasTextures: number; basePbrTextures: number; clonedPbrVariants: number } {
+    return {
+      canvasTextures: this.textures.size,
+      basePbrTextures: this.basePbrTextures.size,
+      clonedPbrVariants: this.pbrTextures.size,
+    };
+  }
+
+  private syncTelemetry(): void {
+    simulationLoop.counters.assetCache.sharedTextures =
+      this.textures.size + this.basePbrTextures.size + this.pbrTextures.size;
+  }
 
   private loadTiledPbrMap(
     url: string,
@@ -22,7 +63,8 @@ class AssetManager {
     anisotropy: number
   ): THREE.Texture | null {
     if (!this.textureLoader || typeof window === 'undefined') return null;
-    const key = `${url}_${repeatX}_${repeatY}_${anisotropy}`;
+    const effectiveAniso = Math.min(anisotropy, this.maxAnisotropy);
+    const key = `${url}_${repeatX}_${repeatY}_${effectiveAniso}`;
     const cached = this.pbrTextures.get(key);
     if (cached) return cached;
 
@@ -40,9 +82,10 @@ class AssetManager {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
-    tex.anisotropy = anisotropy;
+    tex.anisotropy = effectiveAniso;
     tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     this.pbrTextures.set(key, tex);
+    this.syncTelemetry();
     return tex;
   }
 
@@ -325,6 +368,8 @@ class AssetManager {
     this.basePbrTextures.forEach((tex) => tex.dispose());
     this.basePbrTextures.clear();
     this.pbrSets.clear();
+    this.externalRefCounts.clear();
+    this.syncTelemetry();
   }
 
   private getOrCreateTexture(
@@ -356,6 +401,7 @@ class AssetManager {
     }
     texture.needsUpdate = true;
     this.textures.set(key, texture);
+    this.syncTelemetry();
     return texture;
   }
 }

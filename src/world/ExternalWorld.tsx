@@ -4,8 +4,9 @@ import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { assetManager } from '../assets/assetManager';
 import { campusMaterials } from '../assets/campusMaterials';
-import { livePlayerTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
+import { livePlayerTransform, liveVehicleTransform, QUALITY_PRESETS, useGameStore } from '../state/gameStore';
 import { liveRaceRuntime } from '../racing/raceStore';
+import { simulationLoop } from '../engine/simulationLoop';
 import {
   EXTERNAL_BRIDGE_BOUNDS,
   EXTERNAL_ROAD_SEGMENTS,
@@ -232,14 +233,22 @@ export const ExternalWorld: React.FC = () => {
     []
   );
 
-  // Throttled 4 Hz spatial chunk streaming
+  // Predictive, hysteresis-guarded 4 Hz spatial chunk streaming (max 1 mount per tick)
   useFrame((_, delta) => {
+    if (!simulationLoop.isSubsystemEnabled('worldStreaming')) return;
     checkTimerRef.current += delta;
     if (checkTimerRef.current < 0.25) return;
     checkTimerRef.current = 0;
 
-    const px = livePlayerTransform.x;
-    const pz = livePlayerTransform.z;
+    const leadSec = liveVehicleTransform.active ? 3.2 : 0.8;
+    const vx = liveVehicleTransform.active
+      ? Math.sin(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs
+      : 0;
+    const vz = liveVehicleTransform.active
+      ? Math.cos(liveVehicleTransform.yaw) * liveVehicleTransform.speedMs
+      : 0;
+    const px = livePlayerTransform.x + vx * leadSec;
+    const pz = livePlayerTransform.z + vz * leadSec;
     const raceActive = liveRaceRuntime.active;
 
     const dGate = Math.hypot(px - 10, pz - 126);
@@ -249,22 +258,42 @@ export const ExternalWorld: React.FC = () => {
     const dVillage = Math.hypot(px - 195, pz - 120);
     const dEast = Math.hypot(px - 335, pz - 20);
 
-    const next: ChunkVisibility = {
-      gateHub: raceActive || dGate < 290,
-      westBridge: raceActive || dBridge < 320,
-      dhabaWest: raceActive || dDhaba < 320,
-      northRidge: raceActive || dNorth < 340,
-      eastVillage: raceActive || dVillage < 320,
-      eastLoop: raceActive || dEast < 340,
-      physGateHub: raceActive || dGate < 155,
-      physWestBridge: raceActive || dBridge < 165,
-      physDhabaWest: raceActive || dDhaba < 155,
-      physNorthRidge: raceActive || dNorth < 165,
-      physEastVillage: raceActive || dVillage < 155,
-      physEastLoop: raceActive || dEast < 165,
-    };
-
     setChunks((prev) => {
+      const next: ChunkVisibility = { ...prev };
+      let mountedOne = false;
+      const evalFlag = (cur: boolean, dist: number, enterR: number, exitR: number): boolean => {
+        const want = raceActive || (cur ? dist < exitR : dist < enterR);
+        if (want && !cur) {
+          if (mountedOne) return false;
+          mountedOne = true;
+          return true;
+        }
+        return want;
+      };
+
+      next.gateHub = evalFlag(prev.gateHub, dGate, 285, 315);
+      next.westBridge = evalFlag(prev.westBridge, dBridge, 315, 345);
+      next.dhabaWest = evalFlag(prev.dhabaWest, dDhaba, 315, 345);
+      next.northRidge = evalFlag(prev.northRidge, dNorth, 335, 365);
+      next.eastVillage = evalFlag(prev.eastVillage, dVillage, 315, 345);
+      next.eastLoop = evalFlag(prev.eastLoop, dEast, 335, 365);
+
+      next.physGateHub = raceActive || (prev.physGateHub ? dGate < 170 : dGate < 155);
+      next.physWestBridge = raceActive || (prev.physWestBridge ? dBridge < 180 : dBridge < 165);
+      next.physDhabaWest = raceActive || (prev.physDhabaWest ? dDhaba < 170 : dDhaba < 155);
+      next.physNorthRidge = raceActive || (prev.physNorthRidge ? dNorth < 180 : dNorth < 165);
+      next.physEastVillage = raceActive || (prev.physEastVillage ? dVillage < 170 : dVillage < 155);
+      next.physEastLoop = raceActive || (prev.physEastLoop ? dEast < 180 : dEast < 165);
+
+      let activeCount = 0;
+      if (next.gateHub) activeCount++;
+      if (next.westBridge) activeCount++;
+      if (next.dhabaWest) activeCount++;
+      if (next.northRidge) activeCount++;
+      if (next.eastVillage) activeCount++;
+      if (next.eastLoop) activeCount++;
+      simulationLoop.counters.activeChunks = activeCount;
+
       if (
         prev.gateHub === next.gateHub &&
         prev.westBridge === next.westBridge &&

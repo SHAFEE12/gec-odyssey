@@ -31,7 +31,11 @@ import { RiderCharacterId } from '../racing/raceTypes';
 import { useBadmintonStore } from '../sports/badmintonStore';
 import { multiplayerManager } from '../multiplayer/multiplayerManager';
 import { useMultiplayerStore } from '../multiplayer/multiplayerStore';
+import { useSanaCompanionStore } from '../companion/sanaCompanionStore';
 import { perfMonitor } from './perfMonitor';
+import { simulationLoop } from './simulationLoop';
+import { performanceBudget } from './performanceBudget';
+import { vehicleTemplateCache } from '../assets/vehicleTemplateCache';
 import { useCombatNetwork } from '../multiplayer/combatNetworkStore';
 import { useStoryStore } from '../story/storyStore';
 import { liveStoryInteractable, triggerStoryInteractable } from '../story/StoryWorldRuntime';
@@ -44,11 +48,18 @@ const FpsSampler: React.FC = () => {
   const { gl } = useThree();
   const setFps = useGameStore((s) => s.setFps);
   const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+  const lowMemoryMode = useGameStore((s) => s.lowMemoryMode);
   const frames = useRef(0);
   const elapsed = useRef(0);
-  useEffect(() => { perfMonitor.rendererMounted(); return () => perfMonitor.rendererUnmounted(); }, []);
+  const lastDprRef = useRef(-1);
+  useEffect(() => {
+    perfMonitor.rendererMounted();
+    assetManager.setMaxAnisotropy(gl.capabilities.getMaxAnisotropy());
+    return () => perfMonitor.rendererUnmounted();
+  }, [gl]);
 
   useFrame((_, delta) => {
+    simulationLoop.advanceFrame(delta);
     perfMonitor.recordFrame(
       delta,
       { calls: gl.info.render.calls, triangles: gl.info.render.triangles },
@@ -62,6 +73,19 @@ const FpsSampler: React.FC = () => {
       setFps(Math.round(frames.current / elapsed.current));
       frames.current = 0;
       elapsed.current = 0;
+
+      const budget = performanceBudget.evaluate();
+      const preset = QUALITY_PRESETS[graphicsQuality];
+      const baseMaxDpr = lowMemoryMode ? 1.0 : preset.dpr[1];
+      const baseMinDpr = lowMemoryMode ? 0.75 : preset.dpr[0];
+      const targetDpr = Math.min(
+        window.devicePixelRatio || 1,
+        Math.max(baseMinDpr * 0.85, baseMaxDpr * budget.dprScale)
+      );
+      if (Math.abs(targetDpr - lastDprRef.current) > 0.04) {
+        lastDprRef.current = targetDpr;
+        gl.setPixelRatio(targetDpr);
+      }
     }
   });
 
@@ -205,8 +229,163 @@ export const GameEngine: React.FC = () => {
   }, [interactionToast, clearInteractionToast]);
 
   useEffect(() => {
+    const executeInteractable = (item: NonNullable<ReturnType<typeof useGameStore.getState>['activeInteractable']>) => {
+      const state = useGameStore.getState();
+      const isMp = useMultiplayerStore.getState().mode === 'multiplayer';
+
+      if (item.actionType === 'companion' && !isMp) {
+        inputManager.exitPointerLock();
+        inputManager.reset();
+        audioManager.playInteract();
+        if (item.id === 'companion_sana_hostel_recall') {
+          useSanaCompanionStore.getState().recallCompanion(-50.5, -34.0);
+        } else {
+          useSanaCompanionStore.getState().openMenu();
+        }
+        return;
+      }
+
+      if (item.actionType === 'story' && liveStoryInteractable.current) {
+        inputManager.exitPointerLock();
+        triggerStoryInteractable(liveStoryInteractable.current);
+        return;
+      }
+
+      if (item.actionType === 'combat_trainer' && !isMp && state.playerMode === 'ON_FOOT') {
+        inputManager.exitPointerLock();
+        inputManager.reset();
+        void import('../dev/combatLabStore').then(m => m.useCombatLab.getState().openMenu());
+        return;
+      }
+
+      if (item.actionType === 'race_hub') {
+        inputManager.exitPointerLock();
+        inputManager.reset();
+        audioManager.playInteract();
+        if (isMp) {
+          useMultiplayerStore.getState().openRaceModal(item.hubId ?? 'hub_gate');
+          return;
+        }
+        const hubKey = item.id === 'racing_hub_hub_gate' || item.id === 'racing_hub_campus' ? 'racing_hub_gate' : item.id;
+        gameEvents.emit('INTERACTED', hubKey);
+        useRaceStore.getState().openSelection(item.hubId ?? 'hub_gate');
+        return;
+      }
+
+      if (item.actionType === 'club_rider' && item.riderId) {
+        const riderId = item.riderId as RiderCharacterId;
+        const rider = RING_SOCIETY_RIDERS[riderId];
+        const prog = useProgressionStore.getState();
+        const dlg = getClubMemberDialogue(riderId, {
+          completedRaceIds: prog.completedCompetitiveRaces,
+          totalWins: prog.competitiveRaceWins,
+          lastRaceId: prog.lastRaceId,
+          lastRaceWon: prog.lastRaceWon,
+        });
+        inputManager.exitPointerLock();
+        audioManager.playInteract();
+        openDialogue({
+          npcId: item.id,
+          name: rider.name,
+          roleLabel: `The Ring Society • ${rider.roleTitle}`,
+          activity: 'Hanging out at the racing hub',
+          greeting: dlg.greeting,
+          directionsHint: dlg.hint,
+        });
+        return;
+      }
+
+      if (item.id === 'badminton_court') {
+        if (isMp) {
+          showInteractionToast(
+            'Multiplayer Sports Locked',
+            'Badminton matches remain single-player in this shared campus build.'
+          );
+          return;
+        }
+        inputManager.exitPointerLock();
+        useBadmintonStore.getState().startMatch();
+        return;
+      }
+
+      if (item.actionType === 'npc' && item.npcId) {
+        if (isMp) {
+          multiplayerManager.sendNpcInteract(item.npcId);
+          return;
+        }
+        const npc = CAMPUS_NPCS.find((n) => n.id === item.npcId);
+        const live = liveNpcPositions[item.npcId];
+        if (npc) {
+          inputManager.exitPointerLock();
+          audioManager.playInteract();
+          gameEvents.emit('NPC_INTERACTED', npc.id);
+          openDialogue({
+            npcId: npc.id,
+            name: npc.name,
+            roleLabel: npc.roleLabel,
+            activity: live?.activity ?? npc.schedule[0]?.activity ?? 'On campus',
+            greeting: npc.greeting,
+            directionsHint: npc.directionsHint,
+          });
+        }
+        return;
+      }
+
+      if (item.actionType === 'vehicle' && item.vehicleInstanceId) {
+        if (isMp) {
+          multiplayerManager.sendVehicleMountRequest(item.vehicleInstanceId, 'auto');
+          return;
+        }
+        const spec = PARKED_VEHICLES.find((v) => v.instanceId === item.vehicleInstanceId);
+        const cfg = spec ? VEHICLE_CONFIGS[spec.configId] : undefined;
+        if (cfg?.kind === 'bicycle') audioManager.playBell();
+        else audioManager.playEngineStart();
+        gameEvents.emit('VEHICLE_ENTERED', item.vehicleInstanceId);
+        enterVehicle(item.vehicleInstanceId);
+        return;
+      }
+
+      if (item.actionType === 'door' && item.doorId) {
+        if (isMp) {
+          multiplayerManager.sendDoorToggle(item.doorId);
+          return;
+        }
+        const nowOpen = toggleDoor(item.doorId);
+        audioManager.playDoorToggle(nowOpen);
+        return;
+      }
+
+      if (item.actionType === 'sit' && item.seatPos) {
+        if (isMp) {
+          multiplayerManager.sendSitRequest(item.id);
+          return;
+        }
+        audioManager.playInteract();
+        setStamina(100);
+        startSitting({
+          seatId: item.id,
+          label: item.title,
+          seatPos: item.seatPos,
+          yaw: item.seatYaw ?? livePlayerTransform.yaw,
+          returnPos: [livePlayerTransform.x, livePlayerTransform.y, livePlayerTransform.z],
+        });
+        showInteractionToast(item.title, item.description);
+        return;
+      }
+
+      audioManager.playInteract();
+      if (item.actionType === 'rest') {
+        setStamina(100);
+      }
+      showInteractionToast(item.title, item.description);
+    };
+
     inputManager.init({
       onPauseRequested: () => {
+        if (useSanaCompanionStore.getState().menuOpen) {
+          useSanaCompanionStore.getState().closeMenu();
+          return;
+        }
         if (useRaceStore.getState().isSelectionOpen) {
           useRaceStore.getState().closeSelection();
           return;
@@ -248,6 +427,13 @@ export const GameEngine: React.FC = () => {
               prog.pushToast('race', 'RACE CANCELLED', 'Vehicle was reset during the race.');
             }
             triggerVehicleReset();
+          } else if (
+            state.secondaryInteractable &&
+            !state.activeDialogue &&
+            !useSanaCompanionStore.getState().menuOpen &&
+            !useRaceStore.getState().isSelectionOpen
+          ) {
+            executeInteractable(state.secondaryInteractable);
           } else {
             triggerRespawn();
           }
@@ -293,19 +479,23 @@ export const GameEngine: React.FC = () => {
         if (state.phase !== 'playing' || state.isMapOpen) return;
         if (useRaceStore.getState().isSelectionOpen) return;
 
-        // If conversing with an NPC, E closes dialogue cleanly
+        // If conversing with an NPC or Sana companion menu, E closes cleanly
+        if (useSanaCompanionStore.getState().menuOpen) {
+          useSanaCompanionStore.getState().closeMenu();
+          return;
+        }
         if (state.activeDialogue) {
           closeDialogue();
           return;
         }
 
-        // If seated on furniture or riding as passenger, E exits safely
+        // If seated on furniture or riding as passenger, E exits safely (unless chatting seated with Sana)
         const isMp = useMultiplayerStore.getState().mode === 'multiplayer';
         if (state.playerMode === 'PASSENGER' && isMp) {
           multiplayerManager.sendVehicleDismountRequest();
           return;
         }
-        if (state.sittingState) {
+        if (state.sittingState && state.activeInteractable?.actionType !== 'companion') {
           if (isMp) {
             multiplayerManager.sendStandRequest();
           } else {
@@ -317,140 +507,7 @@ export const GameEngine: React.FC = () => {
 
         const item = state.activeInteractable;
         if (!item) return;
-
-        if (item.actionType === 'story' && liveStoryInteractable.current) {
-          inputManager.exitPointerLock();
-          triggerStoryInteractable(liveStoryInteractable.current);
-          return;
-        }
-
-        if (item.actionType === 'combat_trainer' && !isMp && state.playerMode === 'ON_FOOT') {
-          inputManager.exitPointerLock();
-          inputManager.reset();
-          void import('../dev/combatLabStore').then(m => m.useCombatLab.getState().openMenu());
-          return;
-        }
-
-        if (item.actionType === 'race_hub') {
-          inputManager.exitPointerLock();
-          inputManager.reset();
-          audioManager.playInteract();
-          if (isMp) {
-            useMultiplayerStore.getState().openRaceModal(item.hubId ?? 'hub_gate');
-            return;
-          }
-          const hubKey = item.id === 'racing_hub_hub_gate' || item.id === 'racing_hub_campus' ? 'racing_hub_gate' : item.id;
-          gameEvents.emit('INTERACTED', hubKey);
-          useRaceStore.getState().openSelection(item.hubId ?? 'hub_gate');
-          return;
-        }
-
-        if (item.actionType === 'club_rider' && item.riderId) {
-          const riderId = item.riderId as RiderCharacterId;
-          const rider = RING_SOCIETY_RIDERS[riderId];
-          const prog = useProgressionStore.getState();
-          const dlg = getClubMemberDialogue(riderId, {
-            completedRaceIds: prog.completedCompetitiveRaces,
-            totalWins: prog.competitiveRaceWins,
-            lastRaceId: prog.lastRaceId,
-            lastRaceWon: prog.lastRaceWon,
-          });
-          inputManager.exitPointerLock();
-          audioManager.playInteract();
-          openDialogue({
-            npcId: item.id,
-            name: rider.name,
-            roleLabel: `The Ring Society • ${rider.roleTitle}`,
-            activity: 'Hanging out at the racing hub',
-            greeting: dlg.greeting,
-            directionsHint: dlg.hint,
-          });
-          return;
-        }
-
-        if (item.id === 'badminton_court') {
-          if (isMp) {
-            showInteractionToast(
-              'Multiplayer Sports Locked',
-              'Badminton matches remain single-player in this shared campus build.'
-            );
-            return;
-          }
-          inputManager.exitPointerLock();
-          useBadmintonStore.getState().startMatch();
-          return;
-        }
-
-        if (item.actionType === 'npc' && item.npcId) {
-          if (isMp) {
-            multiplayerManager.sendNpcInteract(item.npcId);
-            return;
-          }
-          const npc = CAMPUS_NPCS.find((n) => n.id === item.npcId);
-          const live = liveNpcPositions[item.npcId];
-          if (npc) {
-            inputManager.exitPointerLock();
-            audioManager.playInteract();
-            gameEvents.emit('NPC_INTERACTED', npc.id);
-            openDialogue({
-              npcId: npc.id,
-              name: npc.name,
-              roleLabel: npc.roleLabel,
-              activity: live?.activity ?? npc.schedule[0]?.activity ?? 'On campus',
-              greeting: npc.greeting,
-              directionsHint: npc.directionsHint,
-            });
-          }
-          return;
-        }
-
-        if (item.actionType === 'vehicle' && item.vehicleInstanceId) {
-          if (isMp) {
-            multiplayerManager.sendVehicleMountRequest(item.vehicleInstanceId, 'auto');
-            return;
-          }
-          const spec = PARKED_VEHICLES.find((v) => v.instanceId === item.vehicleInstanceId);
-          const cfg = spec ? VEHICLE_CONFIGS[spec.configId] : undefined;
-          if (cfg?.kind === 'bicycle') audioManager.playBell();
-          else audioManager.playEngineStart();
-          gameEvents.emit('VEHICLE_ENTERED', item.vehicleInstanceId);
-          enterVehicle(item.vehicleInstanceId);
-          return;
-        }
-
-        if (item.actionType === 'door' && item.doorId) {
-          if (isMp) {
-            multiplayerManager.sendDoorToggle(item.doorId);
-            return;
-          }
-          const nowOpen = toggleDoor(item.doorId);
-          audioManager.playDoorToggle(nowOpen);
-          return;
-        }
-
-        if (item.actionType === 'sit' && item.seatPos) {
-          if (isMp) {
-            multiplayerManager.sendSitRequest(item.id);
-            return;
-          }
-          audioManager.playInteract();
-          setStamina(100);
-          startSitting({
-            seatId: item.id,
-            label: item.title,
-            seatPos: item.seatPos,
-            yaw: item.seatYaw ?? livePlayerTransform.yaw,
-            returnPos: [livePlayerTransform.x, livePlayerTransform.y, livePlayerTransform.z],
-          });
-          showInteractionToast(item.title, item.description);
-          return;
-        }
-
-        audioManager.playInteract();
-        if (item.actionType === 'rest') {
-          setStamina(100);
-        }
-        showInteractionToast(item.title, item.description);
+        executeInteractable(item);
       },
     });
     return () => {
@@ -579,10 +636,14 @@ export const GameEngine: React.FC = () => {
         shadows={effectiveShadows}
         dpr={effectiveDpr}
         onCreated={({ gl }) => {
+          // Disable synchronous getProgramInfoLog() pipeline stalls in production;
+          // keeps ANGLE D3D11 shader compilation non-blocking on first vehicle/NPC encounter.
+          gl.debug.checkShaderErrors = import.meta.env.DEV;
           const canvas = gl.domElement;
           canvas.addEventListener('webglcontextlost', (e) => {
             e.preventDefault();
             perfMonitor.rendererLifecycle.lost++;
+            vehicleTemplateCache.resetAll();
             useGameStore.getState().setWebglContextLost(true);
           });
           canvas.addEventListener('webglcontextrestored', () => {

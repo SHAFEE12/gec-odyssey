@@ -81,6 +81,18 @@ const CampusWing: React.FC<WingProps> = ({
 export const Buildings: React.FC = () => {
   const loadedInteriors = useGameStore((s) => s.loadedInteriors);
 
+  const girlsHostelSignTex = React.useMemo(
+    () =>
+      assetManager.getSignTexture(
+        'girls_hostel_sign',
+        'GIRLS HOSTEL',
+        'GEC SHEIKHPURA',
+        MAROON,
+        '#f4e9d8'
+      ),
+    []
+  );
+
   const gateSignTex = React.useMemo(
     () =>
       assetManager.getSignTexture(
@@ -211,9 +223,47 @@ export const Buildings: React.FC = () => {
       </group>
 
       {/* =========================================================
-          5. GIRLS HOSTEL TOWER (West, 5-story cream & red base)
+          5. GIRLS HOSTEL TOWER (West, 5-story cream & red base + East Entrance Porch)
           ========================================================= */}
       <CampusWing position={[-64, 9.5, -34]} size={[18, 19, 18]} accentColor={MAROON} withSolar />
+      <group position={[-55.0, 0, -34]}>
+        {/* Concrete entrance steps & walkway threshold */}
+        <mesh position={[1.2, 0.08, 0]} receiveShadow>
+          <boxGeometry args={[2.6, 0.16, 4.4]} />
+          <meshStandardMaterial color="#b4aca0" roughness={0.9} />
+        </mesh>
+        {/* Entrance canopy overhang & support columns */}
+        <mesh position={[1.1, 3.35, 0]} castShadow>
+          <boxGeometry args={[2.4, 0.28, 4.2]} />
+          <meshStandardMaterial color={MAROON} roughness={0.78} />
+        </mesh>
+        <mesh position={[2.0, 1.7, -1.75]} castShadow>
+          <cylinderGeometry args={[0.12, 0.14, 3.2, 10]} />
+          <meshStandardMaterial color="#e7dfd0" roughness={0.85} />
+        </mesh>
+        <mesh position={[2.0, 1.7, 1.75]} castShadow>
+          <cylinderGeometry args={[0.12, 0.14, 3.2, 10]} />
+          <meshStandardMaterial color="#e7dfd0" roughness={0.85} />
+        </mesh>
+        {/* Glass & wood double entrance doorway */}
+        <mesh position={[0.06, 1.55, 0]}>
+          <boxGeometry args={[0.16, 2.75, 2.5]} />
+          <meshStandardMaterial color="#1f2937" roughness={0.45} metalness={0.35} />
+        </mesh>
+        <mesh position={[0.12, 1.55, -0.6]}>
+          <boxGeometry args={[0.08, 2.45, 1.05]} />
+          <meshStandardMaterial color="#3b261d" roughness={0.65} />
+        </mesh>
+        <mesh position={[0.12, 1.55, 0.6]}>
+          <boxGeometry args={[0.08, 2.45, 1.05]} />
+          <meshStandardMaterial color="#3b261d" roughness={0.65} />
+        </mesh>
+        {/* Girls Hostel Signboard above porch */}
+        <mesh position={[2.22, 3.72, 0]} rotation={[0, Math.PI / 2, 0]}>
+          <planeGeometry args={[3.4, 0.72]} />
+          <meshStandardMaterial map={girlsHostelSignTex} roughness={0.6} />
+        </mesh>
+      </group>
 
       {/* =========================================================
           6. NORTH ACADEMIC ANNEX (Enterable Library) & FACULTY QUARTERS

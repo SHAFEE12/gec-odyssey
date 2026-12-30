@@ -18,6 +18,8 @@ import { useProgressionStore } from '../missions/progressionStore';
 import { liveMultiplayerRuntime, useMultiplayerStore } from '../multiplayer/multiplayerStore';
 import { liveStoryInteractable } from '../story/StoryWorldRuntime';
 import { useStoryStore } from '../story/storyStore';
+import { liveSanaTransform, useSanaCompanionStore } from '../companion/sanaCompanionStore';
+import { SpatialEntry, worldSpatialGrid } from '../engine/spatialHashGrid';
 
 export interface WorldInteractable extends InteractableInfo {
   position: [number, number, number];
@@ -340,6 +342,24 @@ export const Interactables: React.FC = () => {
   const setActiveInteractable = useGameStore((s) => s.setActiveInteractable);
   const lastKeyRef = useRef<string | null>(null);
   const beaconRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const spatialScratchRef = useRef<SpatialEntry[]>([]);
+  const gridInitRef = useRef(false);
+
+  if (!gridInitRef.current) {
+    gridInitRef.current = true;
+    for (let i = 0; i < CAMPUS_INTERACTABLES.length; i++) {
+      const item = CAMPUS_INTERACTABLES[i];
+      worldSpatialGrid.upsert(
+        item.id,
+        'interactable',
+        item.position[0],
+        item.position[1],
+        item.position[2],
+        item.radius,
+        item
+      );
+    }
+  }
 
   useFrame(({ clock }) => {
     if (phase !== 'playing') return;
@@ -360,26 +380,27 @@ export const Interactables: React.FC = () => {
     ) {
       if (lastKeyRef.current !== null) {
         lastKeyRef.current = null;
-        setActiveInteractable(null);
+        setActiveInteractable(null, null);
       }
       return;
     }
 
-    // Story clues & story NPC interactions take clean priority in story mode
+    const candidates: Array<{ item: InteractableInfo; dist: number; key: string }> = [];
+
+    // Story clues & story NPC interactions
     if (storyState.campaignMode === 'story' && liveStoryInteractable.current) {
       const si = liveStoryInteractable.current;
-      const key = `story_${si.id}`;
-      if (lastKeyRef.current !== key) {
-        lastKeyRef.current = key;
-        setActiveInteractable({
+      candidates.push({
+        key: `story_${si.id}`,
+        dist: 0.4,
+        item: {
           id: si.id,
           title: si.title,
           prompt: si.prompt,
           description: si.description,
           actionType: 'story',
-        });
-      }
-      return;
+        },
+      });
     }
 
     const raceActive = liveRaceRuntime.active || useProgressionStore.getState().activeRace !== null;
@@ -391,115 +412,210 @@ export const Interactables: React.FC = () => {
         const dy = livePlayerTransform.y - hub.y;
         const dz = livePlayerTransform.z - hub.z;
         const radius = state.playerMode === 'DRIVING' ? 4.8 : 4.2;
-        if (Math.abs(dy) < 2.6 && dx * dx + dz * dz <= radius * radius) {
+        const d = Math.hypot(dx, dz);
+        if (Math.abs(dy) < 2.6 && d <= radius) {
           const key = `racing_hub_${hub.id}`;
-          if (lastKeyRef.current !== key) {
-            lastKeyRef.current = key;
-            setActiveInteractable({
+          candidates.push({
+            key,
+            dist: d,
+            item: {
               id: key,
               title: hub.name,
               prompt: 'Join Race',
               description: hub.subtitle,
               actionType: 'race_hub',
               hubId: hub.id,
-            });
-          }
-          return;
+            },
+          });
+          break;
         }
       }
 
       // Campus South Ring Road race start marker [20, 0, 68]
       const crdx = livePlayerTransform.x - 20;
       const crdz = livePlayerTransform.z - 68;
-      if (Math.abs(livePlayerTransform.y) < 2.6 && crdx * crdx + crdz * crdz <= 4.0 * 4.0) {
+      const crDist = Math.hypot(crdx, crdz);
+      if (Math.abs(livePlayerTransform.y) < 2.6 && crDist <= 4.0) {
         const key = 'racing_hub_campus';
-        if (lastKeyRef.current !== key) {
-          lastKeyRef.current = key;
-          setActiveInteractable({
+        candidates.push({
+          key,
+          dist: crDist,
+          item: {
             id: key,
             title: 'Campus Ring Road Start',
             prompt: 'Join Race',
             description: 'The Ring Society — Campus Circuit',
             actionType: 'race_hub',
             hubId: 'hub_gate',
-          });
-        }
-        return;
+          },
+        });
       }
     }
 
-    // While driving away from hubs, suppress conflicting on-foot prompts
+    // While driving, show hub prompts AND contextual [G] Ride with me (Sana) when stopped/near Sana
     if (state.playerMode === 'DRIVING') {
-      if (lastKeyRef.current !== null) {
-        lastKeyRef.current = null;
-        setActiveInteractable(null);
+      const p0 = candidates[0] ?? null;
+      let drivingSanaPrompt: InteractableInfo | null = null;
+      if (!isMultiplayer && !raceActive && state.activeVehicleId) {
+        const spec = PARKED_VEHICLES.find((v) => v.instanceId === state.activeVehicleId);
+        const cfg = spec ? VEHICLE_CONFIGS[spec.configId] : undefined;
+        const compStore = useSanaCompanionStore.getState();
+        const isUnlocked =
+          compStore.unlocked || storyState.completedChapters.includes('ch1_unknown_call');
+        if (
+          (cfg?.kind === 'motorcycle' || cfg?.kind === 'car') &&
+          isUnlocked &&
+          storyState.sanaPassengerVehicleId !== state.activeVehicleId &&
+          compStore.state !== 'inactive' &&
+          compStore.state !== 'boarding'
+        ) {
+          const vp = liveVehiclePositions[state.activeVehicleId];
+          const vx = vp?.x ?? livePlayerTransform.x;
+          const vz = vp?.z ?? livePlayerTransform.z;
+          const distSana = Math.hypot(liveSanaTransform.x - vx, liveSanaTransform.z - vz);
+          if (distSana <= 30) {
+            drivingSanaPrompt = {
+              id: 'companion_sana_board_now',
+              title: 'Sana',
+              prompt: 'Ride with me (Sana)',
+              description: 'Call Sana onto your vehicle',
+              actionType: 'companion',
+            };
+          }
+        }
+      }
+      const nextKey = `${p0 ? p0.key : ''}|${drivingSanaPrompt ? drivingSanaPrompt.id : ''}`;
+      if (lastKeyRef.current !== nextKey) {
+        lastKeyRef.current = nextKey === '|' ? null : nextKey;
+        setActiveInteractable(p0?.item ?? null, drivingSanaPrompt);
       }
       return;
     }
 
-    // Fictional sparring trainer beside the playground practice mat.
+    // Fictional sparring trainer beside the playground practice mat
     if (!raceActive && !isMultiplayer && state.playerMode === 'ON_FOOT') {
-      const dx = livePlayerTransform.x + 70;
-      const dz = livePlayerTransform.z - 27;
-      if (Math.abs(livePlayerTransform.y) < 2.4 && dx * dx + dz * dz <= 3.5 * 3.5) {
-        const key = 'combat_trainer';
-        if (lastKeyRef.current !== key) {
-          lastKeyRef.current = key;
-          setActiveInteractable({ id: key, title: 'Sparring Trainer', prompt: 'Training',
-            description: 'Practice on the playground mat', actionType: 'combat_trainer' });
-        }
-        return;
+      const dTrainer = Math.hypot(livePlayerTransform.x + 70, livePlayerTransform.z - 27);
+      if (Math.abs(livePlayerTransform.y) < 2.4 && dTrainer <= 3.5) {
+        candidates.push({
+          key: 'combat_trainer',
+          dist: dTrainer,
+          item: {
+            id: 'combat_trainer',
+            title: 'Sparring Trainer',
+            prompt: 'Training',
+            description: 'Practice on the playground mat',
+            actionType: 'combat_trainer',
+          },
+        });
       }
     }
 
     // Check waiting Ring Society club riders at racing hubs (solo mode)
     if (!raceActive && !isMultiplayer) {
       for (const cr of CLUB_HUB_RIDERS) {
-        const dx = livePlayerTransform.x - cr.x;
-        const dy = livePlayerTransform.y;
-        const dz = livePlayerTransform.z - cr.z;
-        if (Math.abs(dy) < 2.4 && dx * dx + dz * dz <= 3.0 * 3.0) {
+        const dClub = Math.hypot(livePlayerTransform.x - cr.x, livePlayerTransform.z - cr.z);
+        if (Math.abs(livePlayerTransform.y) < 2.4 && dClub <= 3.0) {
           const rider = RING_SOCIETY_RIDERS[cr.riderId];
           const key = `club_rider_${cr.riderId}`;
-          if (lastKeyRef.current !== key) {
-            lastKeyRef.current = key;
-            setActiveInteractable({
+          candidates.push({
+            key,
+            dist: dClub,
+            item: {
               id: key,
               title: rider.name,
               prompt: `Talk to ${rider.name.split(' ')[0]}`,
               description: rider.roleTitle,
               actionType: 'club_rider',
               riderId: cr.riderId,
-            });
-          }
-          return;
+            },
+          });
+          break;
         }
       }
     }
 
-    // Check nearby NPCs for E-key dialogue
+    // Persistent Sana companion interaction (solo mode, on foot or seated together)
+    if (!isMultiplayer && !raceActive && liveSanaTransform.visibleOnFoot) {
+      const sanaCompState = useSanaCompanionStore.getState().state;
+      const distSana = Math.hypot(
+        livePlayerTransform.x - liveSanaTransform.x,
+        livePlayerTransform.z - liveSanaTransform.z
+      );
+      if (
+        (state.playerMode === 'ON_FOOT' && !state.sittingState && distSana <= 3.1) ||
+        (state.sittingState && sanaCompState === 'sitting' && distSana <= 2.4)
+      ) {
+        const key = `companion_sana_${sanaCompState}`;
+        candidates.push({
+          key,
+          dist: distSana,
+          item: {
+            id: key,
+            title: 'Sana',
+            prompt:
+              sanaCompState === 'sitting'
+                ? 'Talk to Sana (Space to stand)'
+                : 'Talk to Sana',
+            description:
+              sanaCompState === 'waiting'
+                ? 'Waiting nearby'
+                : sanaCompState === 'sitting'
+                  ? 'Sitting together'
+                  : 'Exploring together',
+            actionType: 'companion',
+          },
+        });
+      }
+    }
+
+    // Recall Sana from Girls Hostel entrance when she was dropped off inside
+    if (!isMultiplayer && !raceActive && state.playerMode === 'ON_FOOT' && !state.sittingState) {
+      const compStoreState = useSanaCompanionStore.getState();
+      if (compStoreState.unlocked && compStoreState.state === 'inactive') {
+        const dHostelDoor = Math.hypot(livePlayerTransform.x + 52.0, livePlayerTransform.z + 34.0);
+        if (Math.abs(livePlayerTransform.y) < 2.2 && dHostelDoor <= 4.6) {
+          const key = 'companion_sana_hostel_recall';
+          candidates.push({
+            key,
+            dist: dHostelDoor,
+            item: {
+              id: key,
+              title: 'Girls Hostel Entrance',
+              prompt: 'Call Sana Out',
+              description: 'Meet Sana outside Girls Hostel to walk or ride together',
+              actionType: 'companion',
+            },
+          });
+        }
+      }
+    }
+
+    // Check closest nearby NPC for dialogue
+    let bestNpc: { dist: number; key: string; item: InteractableInfo } | null = null;
     for (const np of Object.values(liveNpcPositions)) {
       const dx = livePlayerTransform.x - np.x;
       const dy = livePlayerTransform.y - np.y;
       const dz = livePlayerTransform.z - np.z;
-      if (Math.abs(dy) < 2.2 && dx * dx + dz * dz <= 3.0 * 3.0) {
-        const key = `npc_${np.id}`;
-        if (lastKeyRef.current !== key) {
-          lastKeyRef.current = key;
-          setActiveInteractable({
-            id: key,
+      const d = Math.hypot(dx, dz);
+      if (Math.abs(dy) < 2.2 && d <= 3.0 && (!bestNpc || d < bestNpc.dist)) {
+        bestNpc = {
+          dist: d,
+          key: `npc_${np.id}`,
+          item: {
+            id: `npc_${np.id}`,
             title: np.name,
             prompt: `Talk to ${np.name}`,
             description: np.activity,
             actionType: 'npc',
             npcId: np.id,
-          });
-        }
-        return;
+          },
+        };
       }
     }
+    if (bestNpc) candidates.push(bestNpc);
 
-    // Check parked & shared multiplayer vehicles (motorcycles, bicycles, cars)
+    // Check closest parked & shared multiplayer vehicle (motorcycles, bicycles, cars)
+    let bestVeh: { dist: number; key: string; item: InteractableInfo } | null = null;
     for (const v of PARKED_VEHICLES) {
       const vp = liveVehiclePositions[v.instanceId];
       if (!vp) continue;
@@ -508,7 +624,8 @@ export const Interactables: React.FC = () => {
       const dx = livePlayerTransform.x - vp.x;
       const dy = livePlayerTransform.y - vp.y;
       const dz = livePlayerTransform.z - vp.z;
-      if (Math.abs(dy) < 2.2 && dx * dx + dz * dz <= enterRadius * enterRadius) {
+      const d = Math.hypot(dx, dz);
+      if (Math.abs(dy) < 2.2 && d <= enterRadius && (!bestVeh || d < bestVeh.dist)) {
         const sharedVeh = isMultiplayer
           ? liveMultiplayerRuntime.vehicleSyncBuffer.getLatestState(v.instanceId)
           : undefined;
@@ -526,93 +643,101 @@ export const Interactables: React.FC = () => {
           }
         }
         const key = `vehicle_${v.instanceId}_${verb}_${desc}`;
-        if (lastKeyRef.current !== key) {
-          lastKeyRef.current = key;
-          setActiveInteractable({
+        bestVeh = {
+          dist: d,
+          key,
+          item: {
             id: key,
             title: v.label,
             prompt: sharedVeh ? verb : `${verb} ${cfg.name}`,
             description: desc,
             actionType: 'vehicle',
             vehicleInstanceId: v.instanceId,
-          });
-        }
-        return;
+          },
+        };
       }
     }
+    if (bestVeh) candidates.push(bestVeh);
 
-    // While sitting, lock prompts exclusively to standing up
+    // While sitting, Stand up is offered (alongside Talk to Sana if seated together)
     if (state.sittingState) {
       const sitKey = `stand_${state.sittingState.seatId}`;
-      if (lastKeyRef.current !== sitKey) {
-        lastKeyRef.current = sitKey;
-        setActiveInteractable({
+      candidates.push({
+        key: sitKey,
+        dist: 0.3,
+        item: {
           id: sitKey,
           title: state.sittingState.label,
           prompt: 'Stand up',
           description: '',
           actionType: 'sit',
-        });
-      }
-      return;
-    }
+        },
+      });
+    } else {
+      const px = livePlayerTransform.x;
+      const py = livePlayerTransform.y;
+      const pz = livePlayerTransform.z;
 
-    const px = livePlayerTransform.x;
-    const py = livePlayerTransform.y;
-    const pz = livePlayerTransform.z;
+      let nearest: WorldInteractable | null = null;
+      let nearestDistSq = Infinity;
 
-    let nearest: WorldInteractable | null = null;
-    let nearestDistSq = Infinity;
-
-    for (let i = 0; i < CAMPUS_INTERACTABLES.length; i++) {
-      const item = CAMPUS_INTERACTABLES[i];
-      const dx = px - item.position[0];
-      const dy = py - item.position[1];
-      const dz = pz - item.position[2];
-
-      // Full 3D check so ground & first floor interactables don't collide vertically
-      if (Math.abs(dy) <= 2.4) {
-        const distSq = dx * dx + dz * dz;
-        if (distSq <= item.radius * item.radius && distSq < nearestDistSq) {
-          nearest = item;
-          nearestDistSq = distSq;
+      const hits = worldSpatialGrid.queryRadiusInto(px, pz, 0.5, spatialScratchRef.current, 'interactable');
+      for (let hi = 0; hi < hits.length; hi++) {
+        const item = hits[hi].data as WorldInteractable | undefined;
+        if (!item) continue;
+        const dx = px - item.position[0];
+        const dy = py - item.position[1];
+        const dz = pz - item.position[2];
+        if (Math.abs(dy) <= 2.4) {
+          const distSq = dx * dx + dz * dz;
+          if (distSq <= item.radius * item.radius && distSq < nearestDistSq) {
+            nearest = item;
+            nearestDistSq = distSq;
+          }
         }
       }
 
+      if (nearest) {
+        const isDoorOpen = nearest.doorId ? !!state.doorStates[nearest.doorId] : false;
+        const seatOccupant =
+          isMultiplayer && nearest.actionType === 'sit'
+            ? liveMultiplayerRuntime.seats[nearest.id] ?? null
+            : null;
+        const isSeatOccupiedByOther = Boolean(seatOccupant && seatOccupant !== mpState.localPlayerId);
+        const nextKey = `${nearest.id}_${isDoorOpen ? 'open' : 'closed'}_${isSeatOccupiedByOther ? 'occ' : 'free'}`;
+        const dynamicPrompt = nearest.doorId
+          ? `${isDoorOpen ? 'Close' : 'Open'} ${nearest.title}`
+          : isSeatOccupiedByOther
+            ? `${nearest.title} (Occupied)`
+            : nearest.prompt;
+        candidates.push({
+          key: nextKey,
+          dist: Math.sqrt(nearestDistSq),
+          item: { ...nearest, prompt: dynamicPrompt },
+        });
+      }
+    }
+
+    const t = clock.elapsedTime;
+    for (let i = 0; i < beaconRefs.current.length; i++) {
       const mesh = beaconRefs.current[i];
       if (mesh) {
-        mesh.position.y = 0.55 + Math.sin(clock.elapsedTime * 2.6 + i) * 0.1;
-        mesh.rotation.y = clock.elapsedTime * 1.4;
+        mesh.position.y = 0.55 + Math.sin(t * 2.6 + i) * 0.1;
+        mesh.rotation.y = t * 1.4;
       }
     }
 
-    if (!nearest) {
-      if (lastKeyRef.current !== null) {
-        lastKeyRef.current = null;
-        setActiveInteractable(null);
-      }
-      return;
-    }
+    candidates.sort((a, b) => a.dist - b.dist);
+    const primary = candidates[0] ?? null;
+    const secondary =
+      candidates.find((c, idx) => idx > 0 && c.item.actionType !== primary?.item.actionType) ??
+      candidates[1] ??
+      null;
+    const combinedKey = primary ? `${primary.key}|${secondary ? secondary.key : ''}` : null;
 
-    const isDoorOpen = nearest.doorId ? !!state.doorStates[nearest.doorId] : false;
-    const seatOccupant =
-      isMultiplayer && nearest.actionType === 'sit'
-        ? liveMultiplayerRuntime.seats[nearest.id] ?? null
-        : null;
-    const isSeatOccupiedByOther = Boolean(seatOccupant && seatOccupant !== mpState.localPlayerId);
-    const nextKey = `${nearest.id}_${isDoorOpen ? 'open' : 'closed'}_${isSeatOccupiedByOther ? 'occ' : 'free'}`;
-
-    if (nextKey !== lastKeyRef.current) {
-      lastKeyRef.current = nextKey;
-      const dynamicPrompt = nearest.doorId
-        ? `${isDoorOpen ? 'Close' : 'Open'} ${nearest.title}`
-        : isSeatOccupiedByOther
-          ? `${nearest.title} (Occupied)`
-          : nearest.prompt;
-      setActiveInteractable({
-        ...nearest,
-        prompt: dynamicPrompt,
-      });
+    if (lastKeyRef.current !== combinedKey) {
+      lastKeyRef.current = combinedKey;
+      setActiveInteractable(primary?.item ?? null, secondary?.item ?? null);
     }
   });
 

@@ -4,6 +4,7 @@ import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { detectSurfaceId } from '../vehicles/surfacePhysics';
 import { QUALITY_PRESETS, useGameStore } from '../state/gameStore';
+import { simulationLoop } from '../engine/simulationLoop';
 
 class GrassErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -286,8 +287,12 @@ export const GrassField: React.FC = () => {
     apply(midRef.current, midTransforms);
   }, [closeTransforms, midTransforms]);
 
+  const rootGroupRef = useRef<THREE.Group>(null);
+
   useFrame((_, delta) => {
-    if (phase !== 'playing' || !preset.windSway) return;
+    const vegEnabled = simulationLoop.isSubsystemEnabled('vegetation');
+    if (rootGroupRef.current) rootGroupRef.current.visible = vegEnabled;
+    if (!vegEnabled || phase !== 'playing' || !preset.windSway) return;
     const windSpeed = weatherMode === 'rain' ? 1.8 : weatherMode === 'cloudy' ? 1.35 : 1.0;
     windUniformRef.current.value += Math.min(delta, 0.05) * windSpeed;
   });
@@ -295,7 +300,7 @@ export const GrassField: React.FC = () => {
   const bermudaCount = graphicsQuality === 'low' ? 0 : graphicsQuality === 'medium' ? 80 : 180;
 
   return (
-    <group name="realistic-grass-field">
+    <group ref={rootGroupRef} name="realistic-grass-field">
       {closeTransforms.length > 0 && (
         <instancedMesh
           ref={closeRef}
